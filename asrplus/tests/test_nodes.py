@@ -87,7 +87,15 @@ class NodesTests(unittest.TestCase):
         member = next(h for h in self.members() if h["node"] == "2001")
         self.assertNotIn("bridge-control", member["actions"])  # off unless the member asked
         self.assertFalse(next(m for m in done["members"] if m["node"] == "2001")["bridgeControl"])
-        finished = self.web(self.member, action="finish", code=done["approval"])
+        preview = self.web(self.member, action="finish-preview", code=done["approval"])
+        self.assertEqual(preview["preview"]["masterFingerprint"], done["masterFingerprint"])
+        self.assertEqual((preview["preview"]["network"], preview["preview"]["masterNode"]), ("Test Net", "2000"))
+        self.assertEqual(self.web(self.member, action="overview")["role"], "none")  # a preview changes nothing
+        for wrong in ({}, {"masterFingerprint": ""}, {"masterFingerprint": "SHA256:nope"}):
+            refused = self.web(self.member, action="finish", code=done["approval"], **wrong)
+            self.assertFalse(refused["ok"], wrong)
+        self.assertEqual(self.web(self.member, action="overview")["role"], "none")
+        finished = self.web(self.member, action="finish", code=done["approval"], masterFingerprint=done["masterFingerprint"])
         self.assertTrue(finished["ok"], finished)
         self.assertEqual(finished["role"], "member")
         # the one-use ledger and the stored requests never hold a code
@@ -131,8 +139,9 @@ class NodesTests(unittest.TestCase):
         later = time.time() + 3601
         out = json.loads(json.dumps(self.master.web(json.dumps({"action": "submit", "code": made["code"]}), later)))
         self.assertIn("expired", out["error"])
+        self.assertIn("date and time", out["error"])
         out = self.master.web(json.dumps({"action": "submit", "code": made["code"]}), time.time() - 1000)
-        self.assertIn("expired", out["error"])
+        self.assertIn("date and time", out["error"])
 
     def test_a_request_expires_by_itself(self):
         made = self.join_code()
@@ -193,15 +202,92 @@ class NodesTests(unittest.TestCase):
         done = self.web(self.master, action="approve", id=pending["id"], fingerprint=made["fingerprint"])
         payload = self.member.S.decode(self.member.S.APPROVE_PREFIX, done["approval"])
         old = dict(payload, approvedAt=int(time.time()) - 7200)
-        out = self.web(self.member, action="finish", code=self.member.S.encode(self.member.S.APPROVE_PREFIX, old))
+        out = self.web(self.member, action="finish-preview", code=self.member.S.encode(self.member.S.APPROVE_PREFIX, old))
         self.assertIn("more than an hour", out["error"])
+        self.assertIn("date and time", out["error"])
         other = dict(payload, node="2009", hub="n2009")
-        self.assertFalse(self.web(self.member, action="finish", code=self.member.S.encode(self.member.S.APPROVE_PREFIX, other))["ok"])
+        self.assertFalse(self.web(self.member, action="finish-preview", code=self.member.S.encode(self.member.S.APPROVE_PREFIX, other))["ok"])
         self.assertEqual(self.web(self.member, action="overview")["role"], "none")
 
     def test_unknown_requests_are_refused(self):
         for raw in ("[]", "{", json.dumps({"action": "rm"}), json.dumps({"action": "overview", "path": "/etc"})):
             self.assertFalse(self.master.web(raw)["ok"], raw)
+
+
+    # -- trust, replacement, leaving, failure between steps ----------------
+    def approve_and_finish(self, made, member=None):
+        member = member or self.member
+        pending = self.web(self.master, action="submit", code=made["code"])["pending"][0]
+        done = self.web(self.master, action="approve", id=pending["id"], fingerprint=made["fingerprint"])
+        self.assertTrue(done["ok"], done)
+        out = self.web(member, action="finish", code=done["approval"], masterFingerprint=done["masterFingerprint"])
+        self.assertTrue(out["ok"], out)
+        return done
+
+    def test_a_code_naming_an_existing_member_says_it_replaces_it(self):
+        self.approve_and_finish(self.join_code())
+        base = Path(self.temp.name)
+        other = base / "member2"
+        key = other / "etc/ssh/ssh_host_ed25519_key.pub"
+        key.parent.mkdir(parents=True)
+        key.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "C" * 48 + " root@other\n")
+        again = load_helper(other)
+        made = self.web(again, action="join-start", node="2001", address="10.9.9.9", label="Replacement")
+        got = self.web(self.master, action="submit", code=made["code"])
+        row = got["pending"][0]
+        self.assertEqual(row["replaces"], {"label": "Pi", "address": "192.168.1.11"})
+        self.assertTrue(self.web(self.master, action="approve", id=row["id"], fingerprint=made["fingerprint"])["ok"])
+        mine = [h for h in self.members() if h["node"] == "2001"]
+        self.assertEqual([(h["label"], h["address"]) for h in mine], [("Replacement", "10.9.9.9")])
+
+    def test_a_new_node_does_not_say_replaces(self):
+        made = self.join_code()
+        self.assertIsNone(self.web(self.master, action="submit", code=made["code"])["pending"][0]["replaces"])
+
+    def test_leave_works_on_a_member_after_the_master_removed_it(self):
+        self.approve_and_finish(self.join_code())
+        self.assertEqual(self.web(self.member, action="overview")["role"], "member")
+        self.assertTrue(self.web(self.master, action="remove", node="2001", confirm="2001")["ok"])
+        left = self.web(self.member, action="leave")
+        self.assertTrue(left["ok"], left)
+        self.assertEqual(self.web(self.member, action="overview")["role"], "none")
+        self.assertTrue(self.web(self.member, action="join-start", node="2001", address="192.168.1.11")["ok"])
+
+    def test_leave_is_refused_on_a_master_and_on_an_unset_node(self):
+        self.assertFalse(self.web(self.master, action="leave")["ok"])
+        self.assertEqual(len(self.members()), 1)
+        self.assertTrue((self.master_root / "etc/allscan-reimagined/asrplus-network.json").exists())
+        self.assertFalse(self.web(self.member, action="leave")["ok"])
+
+    def test_an_unfinished_join_can_be_cancelled(self):
+        self.join_code()
+        self.assertEqual(self.web(self.member, action="overview")["joining"]["node"], "2001")
+        self.assertTrue(self.web(self.member, action="cancel-join")["ok"])
+        self.assertIsNone(self.web(self.member, action="overview")["joining"])
+        self.assertFalse(self.web(self.member, action="cancel-join")["ok"])
+        self.assertFalse(self.web(self.master, action="cancel-join")["ok"])
+
+    def test_a_failure_while_approving_cannot_leave_a_code_that_works_twice(self):
+        made = self.join_code()
+        pending = self.web(self.master, action="submit", code=made["code"])["pending"][0]
+        real = self.master.S.approve_join
+        def boom(_join):
+            raise self.master.S.SetupError("disk full")
+        self.master.S.approve_join = boom
+        try:
+            out = self.web(self.master, action="approve", id=pending["id"], fingerprint=made["fingerprint"])
+        finally:
+            self.master.S.approve_join = real
+        self.assertFalse(out["ok"])
+        self.assertIn("make a new join code", out["error"])
+        self.assertEqual(len(self.members()), 1)
+        self.assertEqual(self.web(self.master, action="overview")["pending"], [])
+        again = self.web(self.master, action="submit", code=made["code"])
+        self.assertFalse(again["ok"])
+        self.assertIn("already used", again["error"])
+        # a fresh code from the node works
+        fresh = self.join_code()
+        self.approve_and_finish(fresh)
 
     # -- the activity log -----------------------------------------------------
     def test_every_action_is_logged_and_no_code_is_in_the_log(self):
@@ -215,6 +301,7 @@ class NodesTests(unittest.TestCase):
         call(action="approve", id=item["id"], fingerprint="wrong", actor="josh")
         done = call(action="approve", id=item["id"], fingerprint=made["fingerprint"], actor="josh")
         call(action="remove", node="2001", confirm="2001", actor="josh")
+        call(action="cancel-join", actor="josh")
         call(action="overview")
         logs = [p for p in self.master_root.rglob("*") if p.is_file() and "activity" in p.name]
         self.assertTrue(logs, "no activity log was written")

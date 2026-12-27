@@ -48,7 +48,7 @@ CLOCK_SLACK = 300         # a member clock this far ahead is tolerated
 MAX_PENDING = 20
 NONCE = re.compile(r"^[0-9a-f]{16}$")
 WEB_KEYS = {"action", "actor", "id", "fingerprint", "code", "node", "confirm", "address", "label",
-            "allowBridgeControl"}
+            "allowBridgeControl", "masterFingerprint"}
 ACTIVITY = {
     "submit": lambda r: "Receive a join request",
     "approve": lambda r: "Approve a node's join request",
@@ -57,7 +57,10 @@ ACTIVITY = {
     "join-start": lambda r: f"Ask to join a network as node {str(r.get('node', ''))[:10]} "
                             f"(remote bridge control {'on' if r.get('allowBridgeControl') is True else 'off'})",
     "finish": lambda r: "Finish joining a network",
+    "leave": lambda r: "Leave the network this node belongs to",
+    "cancel-join": lambda r: "Cancel a join that was not finished",
 }
+CLOCK = " Also check that the date and time are right on that node."
 
 
 def fingerprint(host_key: str) -> str:
@@ -89,15 +92,23 @@ def member_rows(network: dict) -> list[dict]:
     return rows
 
 
+def pending_row(p: dict, network: dict, now: float) -> dict:
+    existing = next((h for h in network["hubs"] if h["node"] == p["node"] and not h.get("controller")), None)
+    row = {"id": p["id"], "node": p["node"], "label": p["label"], "address": p["address"],
+           "fingerprint": p["fingerprint"], "bridgeControl": p["bridgeControl"],
+           "minutesLeft": max(1, int((p["expiresAt"] - now) // 60)), "replaces": None}
+    if existing:
+        row["replaces"] = {"label": existing["label"], "address": existing.get("address", "")}
+    return row
+
+
 def overview(now: float) -> dict:
     role = S.role()
     if role == "controller":
         network = S.network()
         store = load_store(now)
         return {"ok": True, "role": role, "network": network["name"], "members": member_rows(network),
-                "pending": [{"id": p["id"], "node": p["node"], "label": p["label"], "address": p["address"],
-                             "fingerprint": p["fingerprint"], "bridgeControl": p["bridgeControl"],
-                             "minutesLeft": max(1, int((p["expiresAt"] - now) // 60))} for p in store["pending"]]}
+                "pending": [pending_row(p, network, now) for p in store["pending"]]}
     state = S.read_json(S.JOIN_STATE)
     return {"ok": True, "role": role or "none",
             "joining": ({"node": state["node"], "label": state["label"]} if state else None)}
@@ -120,7 +131,7 @@ def submit(request: dict, now: float) -> dict:
     if not isinstance(issued, int) or isinstance(issued, bool) or not isinstance(nonce, str) or not NONCE.fullmatch(nonce):
         raise S.SetupError("That join code is from an older ASRPlus. Make a new one on the node, or use the command line.")
     if now - issued > JOIN_TTL or issued - now > CLOCK_SLACK:
-        raise S.SetupError("That join code has expired (they last one hour). Make a new one on the node.")
+        raise S.SetupError("That join code has expired or its clock is wrong (codes last one hour). Make a new one on the node." + CLOCK)
     bridge = join.get("bridgeControl", False)
     if not isinstance(bridge, bool):
         raise S.SetupError("That join code is damaged. Copy the whole line again.")
@@ -157,16 +168,22 @@ def approve(request: dict, now: float) -> dict:
     if not hmac.compare_digest(str(request.get("fingerprint", "")).strip().encode(), item["fingerprint"].encode()):
         raise S.SetupError("That fingerprint does not match this request. Nothing was approved. "
                            "Compare it with the one shown on the node.")
-    result = S.approve_join({"node": item["node"], "label": item["label"], "address": item["address"],
-                             "hostKey": item["hostKey"], "bridgeControl": item["bridgeControl"]})
+    # The request is used up BEFORE anything is written, so a failure half way can never leave a code
+    # that works twice. If the approval then fails, the node makes a fresh join code.
     store["pending"] = [p for p in store["pending"] if p["id"] != item["id"]]
     store["used"][nonce_hash(item["id"])] = now + 7 * 86400
     save_store(store)
+    try:
+        result = S.approve_join({"node": item["node"], "label": item["label"], "address": item["address"],
+                                 "hostKey": item["hostKey"], "bridgeControl": item["bridgeControl"]})
+    except S.SetupError as error:
+        raise S.SetupError(f"{error}. This request is used up; make a new join code on the node.") from error
+    master_key = S.decode(S.APPROVE_PREFIX, result["approval"])["masterKey"]
     out = overview(now)
     out.update(message=f"Approved {result['label']} (node {result['node']}). Copy the approval code to that node within one hour. "
                        "It is shown only now.", approval=result["approval"], approvedNode=result["node"],
-               bridgeControl=result["bridgeControl"],
-               note=("Rolling updates are on, but this node is not in them yet. Add it on the Update all nodes page."
+               bridgeControl=result["bridgeControl"], masterFingerprint=fingerprint(master_key),
+               note=("Updating all nodes is on, but this node is not in its list yet. Add it on the Update all nodes page."
                      if _updates_note(result["hub"]) else ""))
     return out
 
@@ -217,17 +234,53 @@ def join_start(request: dict, now: float) -> dict:
                             "message": "Join code ready. It lasts one hour and works once."}
 
 
-def finish(request: dict, now: float) -> dict:
+def check_unset() -> None:
     if S.role():
         raise S.SetupError("This node is already part of a network.")
+
+
+def finish_preview(request: dict, now: float) -> dict:
+    """Show who is behind an approval code. Changes nothing."""
+    check_unset()
+    state, approval = S.parse_approval(str(request.get("code", ""))[:4096])
+    return {"ok": True, "role": "none", "preview": {
+        "network": str(approval.get("network", ""))[:48], "masterNode": str(approval.get("controllerNode", ""))[:10],
+        "masterFingerprint": fingerprint(str(approval["masterKey"])), "node": state["node"],
+        "bridgeControl": bool(state.get("bridgeControl"))}}
+
+
+def finish(request: dict, now: float) -> dict:
+    check_unset()
+    state, approval = S.parse_approval(str(request.get("code", ""))[:4096])
+    if not hmac.compare_digest(str(request.get("masterFingerprint", "")).strip().encode(),
+                               fingerprint(str(approval["masterKey"])).encode()):
+        raise S.SetupError("The master fingerprint was not confirmed. Nothing was changed.")
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
         S.finish(SimpleNamespace(code=str(request.get("code", ""))[:4096], allow_from=""))
     return overview(now) | {"message": buffer.getvalue().strip()}
 
 
+def leave(request: dict, now: float) -> dict:
+    """The same as `sudo asrplus off --yes` on a member: for a node the master already removed (or that wants out)."""
+    if S.role() != "member":
+        raise S.SetupError("This node is not a member of a network.")
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        S.off(SimpleNamespace(yes=True))
+    return {"ok": True, "role": "none", "joining": None, "message": buffer.getvalue().strip()}
+
+
+def cancel_join(request: dict, now: float) -> dict:
+    if S.role() or S.read_json(S.JOIN_STATE) is None:
+        raise S.SetupError("There is no unfinished join to cancel.")
+    S.path(S.JOIN_STATE).unlink(missing_ok=True)
+    return overview(now) | {"message": "Cancelled. You can make a new join code."}
+
+
 HANDLERS = {"submit": submit, "approve": approve, "dismiss": dismiss, "remove": remove,
-            "join-start": join_start, "finish": finish}
+            "join-start": join_start, "finish-preview": finish_preview, "finish": finish,
+            "leave": leave, "cancel-join": cancel_join}
 
 
 @contextlib.contextmanager

@@ -16,9 +16,9 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
 // dead link): ASR Assist and Nodes come with their own pages.
 const ASRPLUS_MENU = <<<'MENU'
 nodes Nodes @nodes/index.php
-  nodes/#join Join a node
+  nodes/#join Add a node
   nodes/#approve Approve nodes
-  nodes/#remove Remove a node
+  nodes/#list Remove a node
   nodes/#bridges Bridges
 reports Reports
   reports/#latest Today so far

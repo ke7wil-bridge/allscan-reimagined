@@ -48,19 +48,31 @@
     return b;
   }
 
-  function ask({ title, text, yes, field }) {
+  // 4 characters at a time, so two people can read a fingerprint to each other.
+  const grouped = (fp) => 'SHA256: ' + String(fp).replace(/^SHA256:/, '').replace(/(.{4})(?=.)/g, '$1 ');
+
+  function ask({ title, text, yes, field, facts = [], check = '' }) {
     const dialog = $('nodes-dialog');
     $('nodes-dialog-title').textContent = title;
     $('nodes-dialog-text').textContent = text;
+    const list = $('nodes-dialog-facts');
+    list.replaceChildren();
+    facts.forEach(([k, v, mono]) => { list.append(el('dt', k), el('dd', v, mono ? 'mono' : '')); });
+    $('nodes-dialog-check-label').hidden = !check;
+    $('nodes-dialog-check').checked = false;
+    $('nodes-dialog-check-text').textContent = check;
     const input = $('nodes-dialog-field');
     const label = $('nodes-dialog-field-label');
     input.hidden = label.hidden = !field;
     input.value = '';
     if (field) label.textContent = field;
     $('nodes-dialog-yes').textContent = yes;
+    const gate = () => { $('nodes-dialog-yes').disabled = Boolean(check) && !$('nodes-dialog-check').checked; };
+    $('nodes-dialog-check').onchange = gate;
+    gate();
     return new Promise((resolve) => {
-      const done = (value) => { dialog.close(); $('nodes-dialog-yes').onclick = $('nodes-dialog-no').onclick = null; resolve(value); };
-      $('nodes-dialog-yes').onclick = () => done(field ? input.value.trim() : true);
+      const done = (value) => { dialog.close(); $('nodes-dialog-yes').onclick = $('nodes-dialog-no').onclick = $('nodes-dialog-check').onchange = null; resolve(value); };
+      $('nodes-dialog-yes').onclick = () => { if (!$('nodes-dialog-yes').disabled) done(field ? input.value.trim() : true); };
       $('nodes-dialog-no').onclick = () => done(null);
       dialog.addEventListener('cancel', () => done(null), { once: true });
       dialog.showModal();
@@ -79,8 +91,9 @@
     if (!data.pending.length) pending.append(el('p', 'Nothing is waiting.', 'muted'));
     for (const p of data.pending) {
       const item = row(`${p.label} (node ${p.node})`, `${p.address} · bridge control ${p.bridgeControl ? 'ON' : 'off'} · about ${p.minutesLeft} min left`, []);
-      const fp = el('p'); fp.append('Fingerprint: ', el('code', p.fingerprint));
+      const fp = el('p'); fp.append('Fingerprint: ', el('code', grouped(p.fingerprint)));
       item.querySelector('.nodes-row-body').append(fp);
+      if (p.replaces) item.querySelector('.nodes-row-body').append(el('p', `This replaces the node already on your network: ${p.replaces.label}${p.replaces.address ? ` (${p.replaces.address})` : ''}. Its old key and address stop working.`, 'state-warn'));
       const actions = el('div', undefined, 'nodes-row-actions');
       actions.append(button('Approve', () => approve(p)), button('Dismiss', () => dismiss(p)));
       item.append(actions);
@@ -97,12 +110,19 @@
   }
 
   async function approve(p) {
-    const typed = await ask({ title: `Approve node ${p.node}?`, yes: 'Approve',
-      text: `${p.label} will be able to receive this network's commands. Type the fingerprint exactly as it appears on that node's own join page, to prove you are approving the right one. Bridge control will be ${p.bridgeControl ? 'ON' : 'off'}.`,
-      field: 'Fingerprint shown on the node' });
-    if (typed === null) return;
-    const data = await run({ action: 'approve', id: p.id, fingerprint: typed });
-    if (data && data.approval) { $('approval-code').value = data.approval; $('approval-box').hidden = false; $('approval-code').focus(); }
+    const facts = [['Node', `${p.label} (node ${p.node})`], ['Address', p.address || 'not given'],
+      ['Bridge control', p.bridgeControl ? 'ON, the master can control its bridges' : 'off'], ['Fingerprint', grouped(p.fingerprint), true]];
+    const ok = await ask({ title: `Approve node ${p.node}?`, yes: 'Approve', facts,
+      text: p.replaces
+        ? `This replaces the node already on your network (${p.replaces.label}). Its old key and address stop working. Approve only if you started this on that node.`
+        : `${p.label} will be able to receive this network's commands. Open the Join page on the new node and read its fingerprint.`,
+      check: 'The new node shows this same fingerprint' });
+    if (!ok) return;
+    const data = await run({ action: 'approve', id: p.id, fingerprint: p.fingerprint });
+    if (data && data.approval) {
+      $('approval-code').value = data.approval; $('approval-fp').textContent = grouped(data.masterFingerprint || '');
+      $('approval-box').hidden = false; $('approval-code').focus();
+    }
     if (data && data.note) say(`${data.message} ${data.note}`);
   }
   async function dismiss(p) { await run({ action: 'dismiss', id: p.id }); }
@@ -120,7 +140,7 @@
   $('approval-copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText($('approval-code').value); say('Copied.'); } catch { $('approval-code').select(); say('Select the code and copy it.'); }
   });
-  $('approval-hide').addEventListener('click', () => { $('approval-code').value = ''; $('approval-box').hidden = true; });
+  $('approval-hide').addEventListener('click', () => { $('approval-code').value = ''; $('approval-fp').textContent = ''; $('approval-box').hidden = true; });
 
   call(null).then((data) => render(data)).catch((error) => say(error.message, true));
   setInterval(() => { if (!busy && !document.hidden) call(null).then(render).catch(() => {}); }, 15000);

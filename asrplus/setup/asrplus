@@ -503,12 +503,13 @@ def make_member_user() -> None:
         os.chmod(home, 0o700)
 
 
-def finish(args) -> int:
-    require_root()
+def parse_approval(code: str) -> tuple[dict, dict]:
+    """Check an approval code against this node's pending join without changing anything.
+    Returns (the join state, the approval)."""
     state = read_json(JOIN_STATE)
     if state is None:
         raise SetupError("run sudo asrplus join on this node first")
-    approval = decode(APPROVE_PREFIX, args.code)
+    approval = decode(APPROVE_PREFIX, code)
     hub, node, master_key = str(approval.get("hub", "")), str(approval.get("node", "")), str(approval.get("masterKey", ""))
     if node != state["node"] or hub != f"n{node}":
         raise SetupError(f"that approval is for node {node}, not {state['node']}")
@@ -516,12 +517,20 @@ def finish(args) -> int:
         raise SetupError("that approval code is damaged; copy the whole line again")
     approved_at = approval.get("approvedAt")
     if approved_at is not None and (not isinstance(approved_at, int) or time.time() - approved_at > APPROVAL_TTL):
-        raise SetupError("that approval code is more than an hour old; ask the master to approve this node again")
+        raise SetupError("that approval code is more than an hour old, or this node's clock is wrong; ask the master to approve again, and check the date and time on both nodes")
     bridge_control = state.get("bridgeControl", False)
     approved_bridge_control = approval.get("bridgeControl", False)
     if (not isinstance(bridge_control, bool) or not isinstance(approved_bridge_control, bool)
             or approved_bridge_control != bridge_control):
         raise SetupError("bridge control preference differs from the local join; repeat join and approval")
+    return state, approval
+
+
+def finish(args) -> int:
+    require_root()
+    state, approval = parse_approval(args.code)
+    hub, node, master_key = str(approval["hub"]), str(approval["node"]), str(approval["masterKey"])
+    bridge_control = state.get("bridgeControl", False)
     source = ""
     if args.allow_from:
         if not re.fullmatch(r"[0-9A-Fa-f:.]{2,45}(/[0-9]{1,3})?", args.allow_from):

@@ -534,7 +534,14 @@ html .brand-preview img.custom-logo {
 .asrp-page .nodes-dialog { max-width: min(30rem, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 8px;
   background: var(--surface-raised, #1b222c); color: inherit; }
 .asrp-page .nodes-dialog::backdrop { background: rgba(0, 0, 0, .55); }
-.asrp-page .nodes-dialog input { width: 100%; box-sizing: border-box; }
+.asrp-page .nodes-dialog input[type="text"] { width: 100%; box-sizing: border-box; }
 .asrp-page code { overflow-wrap: anywhere; word-break: break-all; }
 .asrp-page #join-form input[type="text"], .asrp-page #nodes-dialog-field { width: 100%; max-width: 28rem; box-sizing: border-box; }
 .asrp-page textarea { background: var(--input-bg, #0e1319); color: inherit; border: 1px solid var(--line); border-radius: 5px; padding: 8px; }
+.asrp-page label.check { display: flex; gap: 8px; align-items: flex-start; }
+.asrp-page label.check > input[type="checkbox"] { margin: 3px 0 0; flex: none; }
+.asrp-page .nodes-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 10px 0; }
+.asrp-page .nodes-facts dt { color: var(--muted); }
+.asrp-page .nodes-facts dd { margin: 0; overflow-wrap: anywhere; }
+.asrp-page .mono, .asrp-page code { font-family: ui-monospace, monospace; }
+.asrp-page button:disabled { opacity: .45; cursor: not-allowed; }
