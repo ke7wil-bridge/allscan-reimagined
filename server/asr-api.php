@@ -218,6 +218,9 @@ function asr_dmr_network(array $bridge): string {
 }
 
 function asr_dmr_network_label(array $bridge): string {
+    // A custom network whose server is ADN's is shown as ADN, not "Custom".
+    $host = strtolower(trim((string) ($bridge['dmrMasterHost'] ?? '')));
+    if (asr_dmr_network($bridge) === 'custom' && ($host === 'adn.systems' || str_ends_with($host, '.adn.systems'))) return 'ADN';
     $label = trim((string) ($bridge['dmrNetworkLabel'] ?? ''));
     if ($label !== '' && strlen($label) <= 40 && !preg_match('/[\x00-\x1F\x7F<>]/', $label)) return $label;
     return asr_dmr_network($bridge) === 'tgif' ? 'TGIF' : strtoupper(asr_dmr_network($bridge));
