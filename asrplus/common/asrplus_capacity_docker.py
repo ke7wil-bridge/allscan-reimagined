@@ -135,6 +135,19 @@ def mounted_by_us(inspected: dict, env) -> bool:
                for mount in inspected.get("Mounts") or [])
 
 
+def in_use(env, info: dict) -> bool:
+    """True while the container would still start with our files mounted: a plain restart keeps
+    old mounts, so only a recreate frees them. Not being able to tell counts as in use."""
+    if not env.path(STAGED_MODULE).exists():
+        return False
+    if "container" not in info:
+        return True
+    inspected = inspect(env, info)
+    if inspected:
+        return mounted_by_us(inspected, env)
+    return env.run(info["docker"], "version").returncode != 0
+
+
 def override_text(env) -> str:
     module = str(env.path(STAGED_MODULE))
     return (f"{MARK}\nservices:\n  SERVICE:\n    volumes:\n"
@@ -187,15 +200,28 @@ def prepare(env, info: dict, compose: dict, module: dict, gid: int, uid: int | N
     stage = env.path(STAGE)
     stage.mkdir(parents=True, exist_ok=True)
     stage.chmod(0o755)
+    if env.path(STAGED_MODULE).is_dir():
+        _drop_module(env)
     write_file(env.path(STAGED_MODULE), module["path"].read_bytes(), 0o640, gid)
     write_file(env.path(OVERRIDE), override_text(env).replace("SERVICE", compose["service"], 1).encode(), 0o640)
 
 
+def _drop_module(env) -> None:
+    """Remove the staged module. When its file was missing at a container start, Docker left an
+    empty folder with that name; that goes too."""
+    path = env.path(STAGED_MODULE)
+    if path.is_dir() and not path.is_symlink():
+        path.rmdir()
+    else:
+        path.unlink(missing_ok=True)
+
+
 def unstage(env, *, everything: bool) -> None:
-    """Take the override away (the next container start is stock). everything: the staged files too."""
+    """Take the override away (the next container start is stock). everything: the staged files
+    too, unless the container still mounts them (it could not start again without them)."""
     env.path(OVERRIDE).unlink(missing_ok=True)
-    if everything:
-        env.path(STAGED_MODULE).unlink(missing_ok=True)
+    if everything and not in_use(env, env.docker):
+        _drop_module(env)
         drop = env.path(DROPIN)
         if drop.exists():
             drop.unlink()

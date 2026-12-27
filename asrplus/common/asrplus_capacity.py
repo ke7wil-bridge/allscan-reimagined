@@ -315,6 +315,10 @@ def restart_needed(env: Env, state: dict) -> bool:
     """True while Asterisk still runs with what it had before the last change."""
     if env.docker and state.get("phase") == "installed" and state.get("liveModule") not in (None, state.get("module")):
         return True   # the container runs without our module (it was recreated without the override)
+    if env.docker and state.get("phase") == "removing":
+        import asrplus_capacity_docker as docker
+        if docker.in_use(env, env.docker):
+            return True   # restarted, not recreated: it still starts with our module mounted
     changed = state.get("changed")
     if not isinstance(changed, dict):
         return False
