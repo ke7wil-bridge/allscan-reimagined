@@ -196,30 +196,27 @@ printf '%s\n' '{"runtime":true}' > "$STOCK_ALLSCAN_DIR/.public-status-talkers.js
 
 # A changing unlisted stock file must still trip the isolation guard and leave
 # the working /asr tree untouched.
-guard_writer_flag="$TEST_ROOT/guard-writer-active"
-: > "$guard_writer_flag"
-(
-  i=0
-  while [ -e "$guard_writer_flag" ]; do
-    i=$((i + 1))
-    printf '{"guarded":%s}\n' "$i" \
-      > "$STOCK_ALLSCAN_DIR/include/public-status.json"
-    sleep 0.01
-  done
-) &
-guard_writer_pid=$!
-sleep 0.05
+# The copy itself makes the change, so it always lands between the two checks. A
+# background writer could leave the same half-written file at both of them.
+guard_bin="$TEST_ROOT/guard-bin"
+mkdir "$guard_bin"
+cat > "$guard_bin/cp" <<SH
+#!/bin/bash
+printf '%s\\n' changed >> "$STOCK_ALLSCAN_DIR/include/public-status.json"
+exec "$(command -v cp)" "\$@"
+SH
+chmod 755 "$guard_bin/cp"
 guard_status=0
+PATH="$guard_bin:$PATH" \
 ASR_MASTER_DIR="$MASTER_DIR" \
 ASR_WEB_ROOT="$WEB_ROOT" \
 STOCK_ALLSCAN_DIR="$STOCK_ALLSCAN_DIR" \
 ASR_WEB_DIR="$ASR_WEB_DIR" \
 ASR_INSTALL_LOCK_HELD=1 \
 ASR_REAPPLY_WEB_ONLY=1 \
-  bash "$SCRIPT_DIR/asr-reapply.sh" >/dev/null 2>&1 || guard_status=$?
-rm -f -- "$guard_writer_flag"
-wait "$guard_writer_pid"
+  bash "$SCRIPT_DIR/asr-reapply.sh" > "$TEST_ROOT/guard.log" 2>&1 || guard_status=$?
 [ "$guard_status" -ne 0 ]
+grep -q 'Stock AllScan changed while staging' "$TEST_ROOT/guard.log"
 grep -q '/asr/assets/index-test.js' "$ASR_WEB_DIR/index.html"
 printf '%s\n' '{"guarded":true}' > "$STOCK_ALLSCAN_DIR/include/public-status.json"
 stock_before=$(tree_digest "$STOCK_ALLSCAN_DIR")
