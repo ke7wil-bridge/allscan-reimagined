@@ -5536,7 +5536,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			});
 			return pick;
 		}
-		if(!netToAdd()) { button.disabled = true; allOnNetNote.hidden = false; }
+		function refreshAddNet() { var left = !!netToAdd(); button.disabled = !left; allOnNetNote.hidden = left; }
+		refreshAddNet();
+		// Removing a Net network on this page frees it up to be added again before saving.
+		document.addEventListener('click', function() { setTimeout(refreshAddNet, 50); });
 		button.addEventListener('click', function() {
 			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
 			var pick = netToAdd();
