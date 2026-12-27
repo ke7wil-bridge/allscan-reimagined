@@ -133,10 +133,21 @@ administrator account.
    join code**. The page shows the code and a fingerprint.
 2. On the master open **Nodes** and paste the code under **Add a node**. It
    waits under **Waiting for your approval** with the same fingerprint.
-3. Choose **Approve** and type the fingerprint exactly as the new node shows it.
-   A wrong fingerprint approves nothing. The approval code appears once.
-4. Paste the approval code into step 2 on the new node. It must arrive within
-   one hour.
+3. Choose **Approve**. The box shows the node, its address and its fingerprint
+   in groups of four. Tick "The new node shows this same fingerprint" only after
+   you have read it on the new node's page. The approval code then appears once,
+   with the master's own fingerprint beside it.
+4. Paste the approval code into step 2 on the new node and choose **Check this
+   code**. It shows the network name, the master's node number and the master's
+   fingerprint, and changes nothing yet. Tick "The master shows this same
+   fingerprint" and choose **Finish joining**. The code must arrive within one
+   hour.
+
+If a join code names a node that is already on the network, the waiting request
+says it replaces that node. A node the master has removed can leave from its own
+Join page with **Leave this network** (the same as `sudo asrplus off --yes`).
+If a code is refused as expired and you know it is new, check the date and time
+on the node.
 
 A join code works once and lasts one hour; an expired, used or damaged code is
 refused with a plain reason. Remote bridge control stays off unless the new
