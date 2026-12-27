@@ -218,3 +218,17 @@ assert {(e.protocol, e.address, e.port) for e in sockets} == {
     ("udp", "::1", 52022),
 }
 print("bridge endpoint collisions (native, Docker, manual, shared USRP): PASS")
+
+# Docker nodes get the inventory from the host through a fixed, read-only broker command.
+import re
+for name in ("asr-container-host-broker.py", "asr-container-host-client.py", "asr-bridge-setup-helper.py"):
+    source = (HERE / name).read_text()
+    assert '"endpoint-inventory"' in source, name + " does not know endpoint-inventory"
+helper_source = (HERE / "asr-bridge-setup-helper.py").read_text()
+assert 'if payload or args.native_recovery:\n                raise HelperError("Unsupported endpoint inventory request")' in helper_source
+assert "[sys.executable, \"-I\", str(script)]" in helper_source  # fixed script, no browser-supplied arguments
+api_source = (HERE.parent / "asr-api.php").read_text()
+assert "asr_bridge_endpoint_inventory_from_host" in api_source and "is unavailable: the host could not produce it." in api_source
+assert (HERE.parent / "server" / "asr-api.php").read_text() == api_source
+assert "'endpoint-inventory'], [0 => ['pipe', 'r']" in api_source and "$status === 0 ? json_decode" in api_source
+print("bridge endpoint inventory broker command (fixed, read-only, unavailable never 'no conflicts'): PASS")

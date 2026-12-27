@@ -280,6 +280,21 @@ def load_module(name: str, path: Path):
     return module
 
 
+def endpoint_inventory() -> dict[str, Any]:
+    """Read-only bridge endpoint inventory, produced on the host. Fixed script, no arguments."""
+    script = HERE / "asr-bridge-endpoint-collisions.py"
+    try:
+        run = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, timeout=30, check=False,
+                             stdin=subprocess.DEVNULL)
+        data = json.loads(run.stdout) if run.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = None
+    if (not isinstance(data, dict) or data.get("schema") != 1
+            or not isinstance(data.get("endpoints"), list) or not isinstance(data.get("conflicts"), list)):
+        raise HelperError("bridge endpoint inventory could not be produced on the host")
+    return data
+
+
 def ambe_sticks() -> list[str]:
     directory = Path("/dev/serial/by-id")
     try:
@@ -1307,7 +1322,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("command", choices=(
         "validate", "backup", "m17-plan", "m17-install",
         "p25-plan", "p25-install", "nxdn-plan", "nxdn-install",
-        "ysf-plan", "ysf-install", "dstar-plan", "dstar-install", "ambe-sticks", "dmr-plan", "dmr-install",
+        "ysf-plan", "ysf-install", "dstar-plan", "dstar-install", "ambe-sticks", "endpoint-inventory", "dmr-plan", "dmr-install",
         "dmr-diagnose",
         "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control", "beacon-lifecycle",
         "zello-retire-plan", "zello-retire",
@@ -1368,6 +1383,12 @@ def main() -> int:
                 print(json.dumps(result))
                 return 0 if result.get("ok") is True else 1
         payload = read_request()
+        if args.command == "endpoint-inventory":
+            # Read-only and argument-free: the browser cannot steer what runs.
+            if payload or args.native_recovery:
+                raise HelperError("Unsupported endpoint inventory request")
+            print(json.dumps({"ok": True, "inventory": endpoint_inventory()}))
+            return 0
         if args.command == "ambe-sticks":
             # Read-only: the USB AMBE sticks plugged into this host, by stable name.
             if payload or args.native_recovery:

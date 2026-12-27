@@ -69,3 +69,7 @@ feedback/duplication QA, and exhaustive third-party file inspection are still
 required before deployment. URF-specific provisioning and every service
 enable/recovery path are not yet routed through the shared guard. Passing
 offline tests does not authorize any production restart, reload, or change.
+
+## Docker nodes
+
+The inventory reads host ports and containers, so it cannot run inside the web container. On a Docker node the Bridge diagnostics ask the host broker for the fixed, read-only `endpoint-inventory` command (no arguments, admin pages only, nothing the browser sends reaches it). If the host cannot produce it the page says the inventory is unavailable; it never reports "no conflicts" from a failed probe. The host broker and the container's helper copy are updated by the normal Docker reapply/update.

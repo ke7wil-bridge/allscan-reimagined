@@ -4471,11 +4471,42 @@ function asr_bridge_exact_resources(array $bridge): array {
 }
 
 /**
+ * Docker nodes: ask the host broker for the endpoint inventory. Anything but a
+ * well-formed answer is "unavailable", never "no conflicts".
+ */
+function asr_bridge_endpoint_inventory_from_host(string $helper): array {
+    $unavailable = ['ok' => false, 'error' => 'Bridge endpoint inventory is unavailable: the host could not produce it.'];
+    $process = @proc_open([$helper, 'endpoint-inventory'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) return $unavailable;
+    fwrite($pipes[0], '{}');
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1], 2097152);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $status = proc_close($process);
+    $reply = $status === 0 ? json_decode((string) $out, true) : null;
+    $payload = is_array($reply) && ($reply['ok'] ?? false) === true ? ($reply['inventory'] ?? null) : null;
+    if (!is_array($payload) || ($payload['schema'] ?? 0) !== 1
+        || !isset($payload['endpoints'], $payload['conflicts'])
+        || !is_array($payload['endpoints']) || !is_array($payload['conflicts'])) {
+        return $unavailable;
+    }
+    return ['ok' => true] + $payload;
+}
+
+/**
  * Admin-only, read-only endpoint inventory. Fail visibly if it cannot inspect
  * the host; an unavailable probe must never be reported as "no conflicts".
  */
 function asr_bridge_endpoint_diagnostics(): array {
     $script = '/usr/local/libexec/allscan-reimagined/asr-bridge-endpoint-collisions.py';
+    $hostHelper = '/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py';
+    if ((!is_file($script) || !is_readable($script)) && @filetype('/run/allscan-reimagined-host/bridge-setup.sock') === 'socket'
+        && is_executable($hostHelper)) {
+        // Docker: the inventory reads host ports and containers, so the host runs it.
+        // Fixed, argument-free, read-only request; the browser supplies nothing.
+        return asr_bridge_endpoint_inventory_from_host($hostHelper);
+    }
     if (!is_file($script) || !is_readable($script)) {
         return ['ok' => false, 'error' => 'Bridge endpoint inventory is not installed.'];
     }
