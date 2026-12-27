@@ -7,7 +7,7 @@ const web = path.resolve(__dirname, '..', 'web'); const stub = path.resolve(__di
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asrplus-real-'))
 fs.writeFileSync(tmp + '/network.json', JSON.stringify({ schema: 1, networkId: 'test-net', name: 'Test Network', hubs: [{ id: 'master', node: '2000', label: 'Master', controller: true }, { id: 'hub-b', node: '2001', label: 'Hub B' }, { id: 'hub-c', node: '2002', label: 'Hub C' }] }))
 const free = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) }) })
-const views = JSON.parse(execFileSync('python3', [path.join(__dirname, 'updates_real_views.py')], { encoding: 'utf8', maxBuffer: 1 << 26 }))
+const views = JSON.parse(execFileSync('/usr/bin/python3', [path.join(__dirname, 'updates_real_views.py')], { encoding: 'utf8', maxBuffer: 1 << 26 }))
 ;(async () => {
   const port = await free()
   const php = spawn('/usr/bin/php', ['-S', `127.0.0.1:${port}`, '-t', web], { stdio: 'ignore', env: { ...process.env, ASRPLUS_ASR_COMMON: stub, ASRPLUS_NETWORK_PATH: tmp + '/network.json', ASRPLUS_CACHE_DIR: tmp } })
