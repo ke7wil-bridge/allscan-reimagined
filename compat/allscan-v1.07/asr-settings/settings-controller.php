@@ -118,7 +118,7 @@ function asrSettingsCleanLogo($value) {
 		return asrSettingsWebPath('asr-logo-bright-r-tight.png');
 	$value = asrRebaseLegacyWebPath($value);
 	$localPrefix = preg_quote(rtrim((string) $urlbase, '/'), '#');
-	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+$#', $value))
+	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+(\?v=[0-9]+)?$#', $value))
 		return $value;
 	if(preg_match('#^https?://[A-Za-z0-9._~:/?#\[\]@!$&\'()*+,;=%-]+$#', $value))
 		return $value;
@@ -131,11 +131,12 @@ function asrSettingsHandleLogoUpload(&$error) {
 	if((int) ($_FILES['headerLogoUpload']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE)
 		return '';
 	if((int) $_FILES['headerLogoUpload']['error'] !== UPLOAD_ERR_OK) {
-		$error = 'Header logo upload failed.';
+		$error = (int) $_FILES['headerLogoUpload']['error'] === UPLOAD_ERR_INI_SIZE
+			? 'Header logo is too large for this node. Use a smaller image.' : 'Header logo upload failed.';
 		return null;
 	}
-	if((int) ($_FILES['headerLogoUpload']['size'] ?? 0) > 1048576) {
-		$error = 'Header logo must be 1 MB or smaller.';
+	if((int) ($_FILES['headerLogoUpload']['size'] ?? 0) > 8 * 1024 * 1024) {
+		$error = 'Header logo must be 8 MB or smaller.';
 		return null;
 	}
 	$tmp = (string) ($_FILES['headerLogoUpload']['tmp_name'] ?? '');
@@ -167,7 +168,8 @@ function asrSettingsHandleLogoUpload(&$error) {
 		$old = $uploadDir . '/header-logo.' . $oldExt;
 		if($old !== $target && file_exists($old)) @unlink($old);
 	}
-	return asrSettingsUploadUrl() . '/header-logo.' . $ext;
+	// The version makes browsers fetch the new image instead of showing the cached old one.
+	return asrSettingsUploadUrl() . '/header-logo.' . $ext . '?v=' . time();
 }
 
 function asrSettingsCleanBridgeId($value) {
@@ -4520,6 +4522,9 @@ if(!empty($saveOk)) {
 }
 if(!empty($saveError))
 	errMsg($saveError);
+// PHP drops the whole form when a request is over post_max_size; say so instead of reverting silently.
+if(($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0)
+	errMsg('Nothing was saved: the upload was too large for this node. Use a smaller image.');
 if(!empty($ysfImportOk))
 	okMsg($ysfImportOk);
 if(!empty($ysfImportError))
@@ -4777,7 +4782,42 @@ if($asrTimerSelected !== '') {
 			<input id="headerLogoUpload" name="headerLogoUpload" type="file" accept="image/png,image/jpeg,image/webp">
 		</div>
 		<p class="asr-settings-inline-note">Header title can use {CALLSIGN} and {NODE}, such as {CALLSIGN} | Node {NODE}.</p>
-		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 1 MB.</p>
+		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 8 MB. Large images are automatically shrunk so the page loads fast.</p>
+		<script>
+		// Shrink a large logo in the browser before upload (nodes have no PHP GD and cap uploads at 2 MB).
+		(function() {
+			var input = document.getElementById('headerLogoUpload');
+			if(!input) return;
+			input.addEventListener('change', function() {
+				var file = input.files && input.files[0];
+				input.setCustomValidity('');
+				if(!file) return;
+				if(file.size > 8 * 1024 * 1024) { input.value = ''; alert('Header logo must be 8 MB or smaller.'); return; }
+				if(!window.createImageBitmap || !window.DataTransfer) return;
+				var done = function() { input.setCustomValidity(''); };
+				var refuse = function(message) { input.value = ''; done(); alert(message); };
+				var tooBig = 'This image could not be shrunk. Use an image under 2 MB.';
+				input.setCustomValidity('Still shrinking the image. Try again in a moment.');
+				createImageBitmap(file).then(function(image) {
+					var scale = Math.min(1, 512 / Math.max(image.width, image.height));
+					if(scale === 1 && file.size <= 262144) return done();
+					var canvas = document.createElement('canvas');
+					canvas.width = Math.max(1, Math.round(image.width * scale));
+					canvas.height = Math.max(1, Math.round(image.height * scale));
+					canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+					canvas.toBlob(function(blob) {
+						if(blob && blob.size < file.size && input.files[0] === file) {
+							var transfer = new DataTransfer();
+							transfer.items.add(new File([blob], 'header-logo.' + blob.type.split('/')[1], {type: blob.type}));
+							input.files = transfer.files;
+						}
+						if(input.files[0] && input.files[0].size > 2 * 1024 * 1024) return refuse(tooBig);
+						done();
+					}, file.type, 0.85);
+				}).catch(function() { refuse('That file could not be read as an image. Use a PNG, JPEG, or WebP.'); });
+			});
+		})();
+		</script>
 		<label class="asr-settings-check asr-option-row">
 			<input id="asrStickyHeader" type="checkbox" checked disabled>
 			<span><strong>Enable Sticky Header</strong><small>Keep the dashboard header visible while scrolling. Saved to your account only.</small><small id="asrStickyHeaderStatus" role="status"></small></span>
