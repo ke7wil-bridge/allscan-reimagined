@@ -206,6 +206,7 @@ class WebDashboardTest(unittest.TestCase):
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-alerts --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-branding --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-fast --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-nodes --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-dtmf --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-assist --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-favorites --web',

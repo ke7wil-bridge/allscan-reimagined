@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from web_test_server import PHP, WebServerMixin  # noqa: E402
 
-GROUPS = ["reports", "rules", "shared", "alerts", "updates", "look"]
+GROUPS = ["nodes", "reports", "rules", "shared", "alerts", "updates", "look"]
 RULES = ["Station limit", "Idle disconnect", "Always allowed", "Bans"]
 SHARED = ["Keypad (DTMF) buttons", "Shared Favorites", "Schedules", "Live talker updates"]
 # page -> (group that starts open, group label, sibling-page chips, "On this page" chips, headline)
@@ -49,8 +49,8 @@ class WebMenuTest(WebServerMixin, unittest.TestCase):
         self.assertEqual(re.findall(r'aria-controls="menu-group-(\w+)"', page), GROUPS)
         self.assertEqual(self.open_groups(page), [])
         self.assertIn('href="./" aria-current="page">Dashboard</a>', page)
-        # Nodes has no page in this package yet, so no dead link; ASR Assist has one
-        self.assertNotIn(">Nodes<", page)
+        # Nodes and ASR Assist show because their pages are in this package
+        self.assertIn("<span>Nodes</span>", page)
         self.assertIn('href="assist/">ASR Assist</a>', page)
         for label in ["Station limit", "Idle disconnect", "Always allowed", "Settings change check", "Live talker updates", "Logo &amp; name"]:
             self.assertIn(">" + label + "</a>", page)

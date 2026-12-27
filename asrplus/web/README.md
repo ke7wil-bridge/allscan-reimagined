@@ -55,6 +55,12 @@ Preferences). `capacity/`, `idle/` and `exempt/` share `capacity/capacity.js`
 and `capacity/api.php`; each save sends only its own page's settings. Old
 `#anchor` addresses that moved are redirected by `shell.js`.
 
+`nodes/` (master) and `join/` (a node that is not set up) both call
+`nodes/api.php`, which passes one request to the root helper
+`asrplus-nodes --web` through one sudo rule. The helper keeps waiting join
+requests in `/var/lib/asrplus/nodes-requests.json` (root only, no codes) and a
+list of used-code hashes. `nodes/` sends a node that is not set up to `join/`.
+
 ## What it reads and runs
 
 | What | Path | Notes |

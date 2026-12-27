@@ -122,6 +122,28 @@ or disconnect a bridge, or kick a listed bridge client. The choice travels in
 the join and approval codes and is checked on both nodes; joining again
 without the option turns it off.
 
+#### Joining from the web pages
+
+The same steps work from the browser, with no terminal. All of it needs an ASR
+administrator account.
+
+1. On the new node open ASRPlus. A node that is not set up opens **Join a
+   network**. Enter its node number and address, tick the bridge-control box only
+   if the master should be allowed to control its bridges, and choose **Make my
+   join code**. The page shows the code and a fingerprint.
+2. On the master open **Nodes** and paste the code under **Add a node**. It
+   waits under **Waiting for your approval** with the same fingerprint.
+3. Choose **Approve** and type the fingerprint exactly as the new node shows it.
+   A wrong fingerprint approves nothing. The approval code appears once.
+4. Paste the approval code into step 2 on the new node. It must arrive within
+   one hour.
+
+A join code works once and lasts one hour; an expired, used or damaged code is
+refused with a plain reason. Remote bridge control stays off unless the new
+node ticked the box. **Remove** on the Nodes page asks you to type the node
+number. Every approve, dismiss, remove and join step is written to the activity
+log (Reports) with who did it; codes are never logged or stored.
+
 Approving the same member again rotates its command key. Removing a member
 revokes its master-side key and status.
 

@@ -197,7 +197,7 @@ function asrplus_asset(string $base, string $file): string {
 // Start of a settings page (Rules, Alerts & email, Updates): security
 // headers, <head>, the shared header and, when the visitor may not use it,
 // the sign-in notice. Returns true when the page's own content may follow.
-function asrplus_settings_page_begin(string $page, string $title, string $about, string $adminNeeded): bool {
+function asrplus_settings_page_begin(string $page, string $title, string $about, string $adminNeeded, bool $allowUnsetup = false): bool {
     header('Content-Type: text/html; charset=UTF-8');
     header('Cache-Control: no-store, private');
     header('X-Content-Type-Options: nosniff');
@@ -208,7 +208,7 @@ function asrplus_settings_page_begin(string $page, string $title, string $about,
     $allowed = asrplus_allowed();
     if (!$allowed) http_response_code(403);
     $network = $allowed ? asrplus_network() : ['state' => 'blocked'];
-    $ok = $allowed && $network['state'] === 'ok';
+    $ok = $allowed && ($network['state'] === 'ok' || ($allowUnsetup && $network['state'] === 'missing'));
     $name = $network['state'] === 'ok' ? asrplus_display_name((string) $network['name']) : 'ASRPlus';
     $e = 'asrplus_shell_escape';
     echo '<!doctype html>', "\n", '<html lang="en">', "\n<head>\n",

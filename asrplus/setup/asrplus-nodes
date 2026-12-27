@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""ASRPlus Nodes page helper: add, approve and remove nodes from the web page.
+
+  asrplus-nodes --web     one JSON request on stdin (the Nodes and Join pages)
+
+Master: paste a member's join code (it is checked, then waits as a request showing the
+member's key fingerprint), approve it only after the fingerprint matches what that
+node shows, remove a member. Member (a node that is not set up): make a join code,
+finish with the master's approval code. This is the same code as `sudo asrplus
+join|approve|finish|remove`; this helper only adds the waiting list, the one-use and
+one-hour rules, and the activity log. Join and approval codes are never logged or
+kept: the master keeps only a short fingerprint and a used-code list of hashes.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import fcntl
+import hashlib
+import hmac
+import importlib.machinery
+import importlib.util
+import io
+import json
+import re
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+import asrplus_activity as activity  # noqa: E402
+
+
+def load_setup():
+    loader = importlib.machinery.SourceFileLoader("asrplus_setup", str(HERE / "asrplus"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+S = load_setup()
+STORE = "/var/lib/asrplus/nodes-requests.json"
+JOIN_TTL = 3600           # a join code is good for one hour from the moment the member made it
+CLOCK_SLACK = 300         # a member clock this far ahead is tolerated
+MAX_PENDING = 20
+NONCE = re.compile(r"^[0-9a-f]{16}$")
+WEB_KEYS = {"action", "actor", "id", "fingerprint", "code", "node", "confirm", "address", "label",
+            "allowBridgeControl"}
+ACTIVITY = {
+    "submit": lambda r: "Receive a join request",
+    "approve": lambda r: "Approve a node's join request",
+    "dismiss": lambda r: "Dismiss a join request",
+    "remove": lambda r: f"Remove node {str(r.get('node', ''))[:10]} from the network",
+    "join-start": lambda r: f"Ask to join a network as node {str(r.get('node', ''))[:10]} "
+                            f"(remote bridge control {'on' if r.get('allowBridgeControl') is True else 'off'})",
+    "finish": lambda r: "Finish joining a network",
+}
+
+
+def fingerprint(host_key: str) -> str:
+    blob = base64.b64decode(host_key.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def nonce_hash(nonce: str) -> str:
+    return hashlib.sha256(nonce.encode()).hexdigest()
+
+
+def load_store(now: float) -> dict:
+    data = S.read_json(STORE) or {}
+    pending = [p for p in data.get("pending", []) if isinstance(p, dict) and p.get("expiresAt", 0) > now]
+    used = {k: v for k, v in (data.get("used") or {}).items() if isinstance(v, (int, float)) and v > now}
+    return {"pending": pending, "used": used}
+
+
+def save_store(data: dict) -> None:
+    S.write_json(STORE, data, 0o600)
+
+
+def member_rows(network: dict) -> list[dict]:
+    rows = []
+    for hub in network["hubs"]:
+        rows.append({"node": hub["node"], "label": hub["label"], "controller": bool(hub.get("controller")),
+                     "address": hub.get("address", ""),
+                     "bridgeControl": "bridge-control" in hub.get("actions", []) or bool(hub.get("controller"))})
+    return rows
+
+
+def overview(now: float) -> dict:
+    role = S.role()
+    if role == "controller":
+        network = S.network()
+        store = load_store(now)
+        return {"ok": True, "role": role, "network": network["name"], "members": member_rows(network),
+                "pending": [{"id": p["id"], "node": p["node"], "label": p["label"], "address": p["address"],
+                             "fingerprint": p["fingerprint"], "bridgeControl": p["bridgeControl"],
+                             "minutesLeft": max(1, int((p["expiresAt"] - now) // 60))} for p in store["pending"]]}
+    state = S.read_json(S.JOIN_STATE)
+    return {"ok": True, "role": role or "none",
+            "joining": ({"node": state["node"], "label": state["label"]} if state else None)}
+
+
+def need_master() -> None:
+    if S.role() != "controller":
+        raise S.SetupError("This is done on the master of the network.")
+
+
+def submit(request: dict, now: float) -> dict:
+    need_master()
+    join = S.decode(S.JOIN_PREFIX, str(request.get("code", ""))[:4096])
+    node, address, host_key = str(join.get("node", "")), str(join.get("address", "")), str(join.get("hostKey", ""))
+    S.check_node(node)
+    label = S.check_label(str(join.get("label") or f"Node {node}"))
+    issued, nonce = join.get("issuedAt"), join.get("nonce")
+    if not S.ED25519.fullmatch(host_key) or not S.ADDRESS.fullmatch(address):
+        raise S.SetupError("That join code is damaged. Copy the whole line again.")
+    if not isinstance(issued, int) or isinstance(issued, bool) or not isinstance(nonce, str) or not NONCE.fullmatch(nonce):
+        raise S.SetupError("That join code is from an older ASRPlus. Make a new one on the node, or use the command line.")
+    if now - issued > JOIN_TTL or issued - now > CLOCK_SLACK:
+        raise S.SetupError("That join code has expired (they last one hour). Make a new one on the node.")
+    bridge = join.get("bridgeControl", False)
+    if not isinstance(bridge, bool):
+        raise S.SetupError("That join code is damaged. Copy the whole line again.")
+    network = S.network()
+    if any(h["node"] == node and h.get("controller") for h in network["hubs"]):
+        raise S.SetupError(f"Node {node} is this master.")
+    store = load_store(now)
+    if nonce_hash(nonce) in store["used"]:
+        raise S.SetupError("That join code was already used. Make a new one on the node.")
+    if any(p["id"] == nonce for p in store["pending"]):
+        raise S.SetupError("That join code is already waiting below.")
+    if len(store["pending"]) >= MAX_PENDING:
+        raise S.SetupError("Too many requests are waiting. Dismiss some first.")
+    store["pending"].append({"id": nonce, "node": node, "label": label, "address": address, "hostKey": host_key,
+                             "fingerprint": fingerprint(host_key), "bridgeControl": bridge,
+                             "expiresAt": issued + JOIN_TTL})
+    save_store(store)
+    result = overview(now)
+    result["message"] = f"Request from node {node} ({label}) received. Check the fingerprint with that node before you approve."
+    return result
+
+
+def find_pending(store: dict, pending_id: object) -> dict:
+    found = next((p for p in store["pending"] if p["id"] == pending_id), None)
+    if found is None:
+        raise S.SetupError("That request is gone or has expired. Ask the node for a new join code.")
+    return found
+
+
+def approve(request: dict, now: float) -> dict:
+    need_master()
+    store = load_store(now)
+    item = find_pending(store, request.get("id"))
+    if not hmac.compare_digest(str(request.get("fingerprint", "")).strip().encode(), item["fingerprint"].encode()):
+        raise S.SetupError("That fingerprint does not match this request. Nothing was approved. "
+                           "Compare it with the one shown on the node.")
+    result = S.approve_join({"node": item["node"], "label": item["label"], "address": item["address"],
+                             "hostKey": item["hostKey"], "bridgeControl": item["bridgeControl"]})
+    store["pending"] = [p for p in store["pending"] if p["id"] != item["id"]]
+    store["used"][nonce_hash(item["id"])] = now + 7 * 86400
+    save_store(store)
+    out = overview(now)
+    out.update(message=f"Approved {result['label']} (node {result['node']}). Copy the approval code to that node within one hour. "
+                       "It is shown only now.", approval=result["approval"], approvedNode=result["node"],
+               bridgeControl=result["bridgeControl"],
+               note=("Rolling updates are on, but this node is not in them yet. Add it on the Update all nodes page."
+                     if _updates_note(result["hub"]) else ""))
+    return out
+
+
+def _updates_note(hub: str) -> bool:
+    try:
+        plan = S.asrplus_update_manager.load_plan(S.asrplus_update_manager.Env(S.ROOT, system=S.SYSTEM))
+        return bool(plan["enabled"] and hub not in plan["order"])
+    except Exception:  # a note must never stop an approval
+        return False
+
+
+def dismiss(request: dict, now: float) -> dict:
+    need_master()
+    store = load_store(now)
+    item = find_pending(store, request.get("id"))
+    store["pending"] = [p for p in store["pending"] if p["id"] != item["id"]]
+    store["used"][nonce_hash(item["id"])] = now + 7 * 86400
+    save_store(store)
+    return overview(now) | {"message": f"Request from node {item['node']} dismissed."}
+
+
+def remove(request: dict, now: float) -> dict:
+    need_master()
+    node = str(request.get("node", ""))
+    if node != str(request.get("confirm", "")):
+        raise S.SetupError("Type the node number again to confirm.")
+    S.check_node(node)
+    with contextlib.redirect_stdout(io.StringIO()):
+        S.remove(SimpleNamespace(node=node))
+    return overview(now) | {"message": f"Node {node} removed. On that node, run: sudo asrplus off --yes"}
+
+
+def join_start(request: dict, now: float) -> dict:
+    if S.role():
+        raise S.SetupError("This node is already part of a network.")
+    allow = request.get("allowBridgeControl", False)
+    if not isinstance(allow, bool):
+        raise S.SetupError("Invalid request.")
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        S.join(SimpleNamespace(node=str(request.get("node", "")), address=str(request.get("address", "")),
+                               label=str(request.get("label", "")).strip() or None, allow_bridge_control=allow))
+    line = next(x for x in buffer.getvalue().splitlines() if x.strip().startswith("sudo asrplus approve "))
+    code = line.strip().split(" ", 3)[3]
+    host_key = S.decode(S.JOIN_PREFIX, code)["hostKey"]
+    return overview(now) | {"code": code, "fingerprint": fingerprint(host_key), "bridgeControl": allow,
+                            "message": "Join code ready. It lasts one hour and works once."}
+
+
+def finish(request: dict, now: float) -> dict:
+    if S.role():
+        raise S.SetupError("This node is already part of a network.")
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        S.finish(SimpleNamespace(code=str(request.get("code", ""))[:4096], allow_from=""))
+    return overview(now) | {"message": buffer.getvalue().strip()}
+
+
+HANDLERS = {"submit": submit, "approve": approve, "dismiss": dismiss, "remove": remove,
+            "join-start": join_start, "finish": finish}
+
+
+@contextlib.contextmanager
+def locked():
+    """One request at a time, so two clicks cannot approve or remove the same node twice."""
+    lock = S.path(STORE + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def web(raw: str, now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid request."}
+    action = request.get("action", "overview")
+    try:
+        if action == "overview":
+            return overview(now)
+        if action not in HANDLERS:
+            return {"ok": False, "error": "Unknown action."}
+        with locked():
+            return HANDLERS[action](request, now)
+    except S.SetupError as error:
+        return {"ok": False, "error": str(error)[:300]}
+
+
+def main() -> int:
+    if len(sys.argv) != 2 or sys.argv[1] != "--web":
+        print(__doc__)
+        return 2
+    raw = sys.stdin.read(8192)
+    result = web(raw)
+    activity.log_web("nodes", raw, result, ACTIVITY, activity.env_path(SimpleNamespace(root=S.ROOT)))
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
