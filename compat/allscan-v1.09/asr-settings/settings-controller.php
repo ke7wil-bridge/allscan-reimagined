@@ -4353,7 +4353,7 @@ if($asrTimerSelected !== '') {
 	<input type="hidden" name="ysfImportCsrf" value="<?php echo asrSettingsH($rollbackCsrfToken); ?>">
 	<input type="hidden" name="settingsSaveCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
 	<input type="hidden" name="settingsAction" value="save-settings">
-	<input id="asrBridgeDeletionConfirmations" type="hidden" name="bridgeDeletionConfirmations" value="[]">
+	<input id="asrBridgeDeletionConfirmations" type="hidden" name="bridgeDeletionConfirmations" value="[]" autocomplete="off">
 	<p class="asr-reimagined-submit asr-reimagined-submit-top"<?php echo $modernCanSave ? '' : ' hidden'; ?>>
 		<input type="submit" name="Submit" value="<?php echo asrSettingsH($settingsSaveLabel); ?>">
 		<span>This action saves changes in the current Settings category.</span>
@@ -4835,6 +4835,19 @@ if($asrTimerSelected !== '') {
 	var beaconDownloadApproved = false;
 	var setupLastRequestId = '';
 	var deletionConfirmations = document.getElementById('asrBridgeDeletionConfirmations');
+	if(deletionConfirmations) {
+		// A browser may bring back an earlier page's hidden value; confirmations only ever come from this page.
+		deletionConfirmations.value = '[]';
+		if(form) form.addEventListener('submit', function() {
+			var kept = [];
+			try { kept = JSON.parse(deletionConfirmations.value || '[]'); } catch(error) { kept = []; }
+			var present = {};
+			Array.prototype.forEach.call(document.querySelectorAll('[data-saved-bridge-id]'), function(row) {
+				present[(row.getAttribute('data-saved-bridge-id') || '').trim()] = true;
+			});
+			deletionConfirmations.value = JSON.stringify(kept.filter(function(item) { return item && !present[item.bridgeId]; }));
+		}, true);
+	}
 	var orderStatus = document.getElementById('asr-bridge-order-status');
 	var draggedBridgeRow = null;
 	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '16', 10) : 16;
