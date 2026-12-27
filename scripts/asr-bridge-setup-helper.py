@@ -1273,7 +1273,7 @@ def zello_retirement_command(payload: dict[str, Any], apply: bool) -> dict[str, 
     isolated=load_module("asr_setup_zello_isolated",HERE/"asr-bridge-setup-zello-isolated.py")
     try:
         result=isolated.retirement_host(planner,legacy,expected_digest=digest)
-    except isolated.RetirementRefused as refused:
+    except getattr(isolated,"RetirementRefused",()) as refused:
         raise HelperError(str(refused)) from None
     except Exception:
         if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
