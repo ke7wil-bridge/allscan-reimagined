@@ -848,6 +848,11 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 				&& ($existingForMode['backendMode'] ?? '') === 'managed'
 				&& ($existingForMode['managedTargetFile'] ?? '') === "/opt/allscan-reimagined-bridges/$id/tgif-run/net-target";
 			if(!$managedDmrRuntime) {
+				if($existingForMode === [] && $rawAbinfoPath === '' && $rawDvswitchScript === '' && $rawAnalogConfig === '') {
+					// #903: a Settings page opened before this Net Bridge was removed still posts its row.
+					$error = 'This Settings page is out of date. Refresh it and try again.';
+					return [];
+				}
 				if(!preg_match('#^/tmp/ABInfo_[0-9]{2,5}\.json$#D', $rawAbinfoPath)) {
 					$error = "DMR Net Bridge \"$id\" needs an ABInfo path such as /tmp/ABInfo_12345.json.";
 					return [];
