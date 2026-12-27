@@ -1104,9 +1104,10 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
     require $catalogTemp;
     unlink($catalogTemp);
     $catalogLists = call_user_func('asrSettingsDmrServerCatalogUnderTest' . $catalogCopy);
-    check(array_keys($catalogLists) === array('freedmr', 'dmrplus', 'systemx', 'amcomm', 'adn'), $catalogName . ': unexpected networks in the DMR server lists (TGIF, VKDMR and Custom have none).');
+    check(array_keys($catalogLists) === array('freedmr', 'vkdmr', 'dmrplus', 'systemx', 'amcomm', 'adn'), $catalogName . ': unexpected networks in the DMR server lists (TGIF and Custom have none).');
+    check(($catalogLists['vkdmr'][0]['host'] ?? '') === 'hot.vkdmr.com' && ($catalogLists['vkdmr'][0]['port'] ?? 0) === 55555, $catalogName . ': VKDMR hotspot server is not hot.vkdmr.com:55555.');
     foreach($catalogLists as $catalogNetwork => $catalogEntries) {
-        check(count($catalogEntries) >= 10, $catalogName . ': ' . $catalogNetwork . ' server list is too short.');
+        check(count($catalogEntries) >= ($catalogNetwork === 'vkdmr' ? 1 : 10), $catalogName . ': ' . $catalogNetwork . ' server list is too short.');
         foreach($catalogEntries as $catalogEntry) {
             check(preg_match('/^[A-Za-z0-9.-]+$/', $catalogEntry['host']) === 1 && !preg_match('/(^|\.)bm[0-9]*\./i', $catalogEntry['host']), $catalogName . ': bad host in the ' . $catalogNetwork . ' list: ' . $catalogEntry['host']);
             check(trim($catalogEntry['label']) !== '' && $catalogEntry['port'] >= 1 && $catalogEntry['port'] <= 65535, $catalogName . ': bad label or port in the ' . $catalogNetwork . ' list.');

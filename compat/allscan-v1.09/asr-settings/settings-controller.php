@@ -2199,8 +2199,9 @@ function asrSettingsSoleNetDmr($bridges) {
  * AmComm https://wiki.amcomm.network/en/servers (passwords from the Pi-Star DMR_Hosts.txt file) ;
  * ADN https://adn.systems/ (43 servers, hosts from the Pi-Star DMR_Hosts.txt file) ;
  * DMR+ IPSC2: the Pi-Star DMR_Hosts.txt file, NOT a list published by DMR+ itself.
- * Passwords are the networks' published public passwords. TGIF and VKDMR have no published list and none is
- * invented. No BrandMeister server may ever be listed (the self-test checks this).
+ * Passwords are the networks' published public passwords. TGIF has no published list and none is
+ * invented. VKDMR: its hotspot guide (https://barc.org.au/assets/dmr/VKDMR%20Hotspot%20Setup%20v1.4.pdf) points hotspots to
+ * hot.vkdmr.com; the port and the public password come from the Pi-Star DMR_Hosts.txt file (same address as "DMR+_IPSC2-Australia-DMO"). No BrandMeister server may ever be listed (the self-test checks this).
  */
 function asrSettingsDmrServerCatalog() {
 	return array(
@@ -2237,6 +2238,9 @@ function asrSettingsDmrServerCatalog() {
 			array('label' => 'USA New England', 'host' => '155.138.154.33', 'port' => 62031, 'password' => 'passw0rd'), // NOSONAR public master server address
 			array('label' => 'USA San Francisco', 'host' => 'us-sf.freedmr.cc', 'port' => 62031, 'password' => 'passw0rd'),
 			array('label' => 'USA South East', 'host' => 'usasoutheast.net', 'port' => 62031, 'password' => 'passw0rd'),
+		),
+		'vkdmr' => array(
+			array('label' => 'Hotspots (hot.vkdmr.com)', 'host' => 'hot.vkdmr.com', 'port' => 55555, 'password' => 'PASSWORD'),
 		),
 		'dmrplus' => array(
 			array('label' => 'Australia', 'host' => '43.245.72.66', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
