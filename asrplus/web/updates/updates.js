@@ -210,9 +210,14 @@
     return { finished, total, failed, percent, done: run.status === 'complete', stopped: run.status === 'held' || failed > 0 };
   }
 
-  function nodeRow(item, rollback = false) {
+  // A run that is over (finished, cancelled) or stopped by a failure will not start the nodes it had not reached.
+  const runIsOver = (run) => Boolean(run && (['complete', 'cancelled', 'held'].includes(run.status) || (run.nodes || []).some((n) => n.state === 'failed')));
+
+  function nodeRow(item, rollback = false, over = false) {
     let [word, kind] = NODE_WORDS[item.state] || [item.stateText || item.state, 'waiting'];
     if (rollback && word === 'Updating') word = 'Rolling back';
+    const neverRan = over && ['pending', 'skipped'].includes(item.state) && !(item.progress && item.progress.step > 0);
+    if (neverRan) word = 'Not started';
     const p = item.progress && Number.isFinite(item.progress.percent) ? item.progress : null;
     const li = make('li', `run-node is-${kind}`);
     li.dataset.node = String(item.id || item.label);
@@ -222,7 +227,7 @@
     if (p) {
       const percent = kind === 'complete' ? 100 : p.percent;
       const detail = make('div', 'rollout-progress-summary');
-      let text = 'Waiting for its turn';
+      let text = neverRan ? 'Not started' : 'Waiting for its turn';
       if (kind === 'complete') text = 'All steps done';
       else if (p.stopped || kind === 'failed') text = `Stopped at step ${Math.max(1, p.step)} of ${p.steps}${p.label ? `: ${p.label}` : ''}`;
       else if (p.step > 0) text = `Step ${p.step} of ${p.steps}${p.label ? `: ${p.label}` : ''}`;
@@ -240,7 +245,7 @@
         li.append(heard);
       }
     }
-    if (item.message) li.append(make('div', 'run-message muted', item.message));
+    if (item.message) li.append(make('div', 'run-message muted', String(item.message).replace(/\brollout\b/gi, (w) => (w[0] === 'R' ? 'Update' : 'update'))));
     return li;
   }
 
@@ -284,7 +289,7 @@
       wrap.append(head, bar(run.status === 'complete' && !sum.failed ? 100 : sum.percent, 'Overall update progress'));
       if (lostContact) wrap.append(make('div', 'state-warn run-lost', 'Lost contact with this page\'s server for a moment. Showing the last known progress and trying again; nothing has been marked failed.'));
       box.append(wrap);
-      run.nodes.forEach((node) => list.append(nodeRow(node, rollback)));
+      run.nodes.forEach((node) => list.append(nodeRow(node, rollback, runIsOver(run))));
     } else {
       $('run-state').textContent = 'No update yet.';
       $('run-state').className = 'muted';
@@ -346,10 +351,44 @@
     log.replaceChildren();
     (view.journal || []).slice(0, 15).forEach((row) => {
       const item = document.createElement('li');
-      item.textContent = `${when(row.epoch)}: ${String(row.event).replace(/^rollout-/, 'update ')}${row.node ? ` · ${row.node}` : ''}${row.detail ? ` · ${row.detail}` : ''}`;
+      const [text, title] = journalLine(row);
+      item.textContent = `${when(row.epoch)}: ${text}`;
+      if (title) item.title = title;
       log.append(item);
     });
     schedule();
+  }
+
+  // One plain line for a journal entry: the node's name instead of its id, no internal words or update ids
+  // (those go in the hover title). An event this page does not know still reads as words.
+  function nodeName(id) {
+    const known = (view.nodes || []).find((node) => node.id === id)
+      || ((view.run && view.run.nodes) || []).find((node) => node.id === id);
+    if (known && known.label) return known.label;
+    return id ? `node ${String(id).replace(/^n(?=\d)/, '')}` : 'a node';
+  }
+  function journalLine(row) {
+    const event = String(row.event || '');
+    const name = nodeName(row.node);
+    const detail = String(row.detail || '');
+    const internal = /^\d{8}-\d{6}-[0-9a-f]+$/.test(detail);   // an update id
+    const known = {
+      'rollout-started': () => `Update started${detail ? ` to ${detail}` : ''}`,
+      'rollout-cancelled': () => 'Update cancelled',
+      'rollout-complete': () => 'Update finished',
+      'rollout-held': () => `Update stopped${detail ? `: ${detail}` : ''}`,
+      cancel: () => `Cancel recorded for ${name}`,
+      dispatched: () => `Update sent to ${name}`,
+      installing: () => `${name} is installing the update`,
+      verifying: () => `${name} is settling after the update`,
+      installed: () => `Installed ${detail || 'the update'} on ${name}`,
+      'rollback-started': () => `Rolling back ${name}${detail ? ` (${detail})` : ''}`,
+      'rolled-back': () => `Rolled back ${name}${detail ? ` to ${detail}` : ''}`,
+    };
+    if (known[event]) return [known[event](), internal ? detail : ''];
+    const words = event.replace(/^rollout-/, 'update-').replace(/[-_]+/g, ' ').trim() || 'Something happened';
+    const text = words.charAt(0).toUpperCase() + words.slice(1);
+    return [`${text}${row.node ? ` (${name})` : ''}${detail && !internal ? `: ${detail}` : ''}`, internal ? detail : ''];
   }
 
   function windowInputs() {
