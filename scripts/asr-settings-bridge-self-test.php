@@ -466,8 +466,34 @@ check(strpos($zelloMarkup, 'not a list of signed-in Zello users') !== false && s
 ob_start();
 asrSettingsBridgePanel(['id'=>'dmr','mode'=>'dmr','cardType'=>'standard','node'=>'1002','title'=>'DMR'], [], [], ['available'=>true,'bridges'=>[]]);
 $dmrMarkup = (string)ob_get_clean();
-check(strpos($dmrMarkup, 'data-bridge-tab-label="TGIF Sessions"') !== false, 'DMR does not expose the authoritative TGIF session workflow.');
+check(strpos($dmrMarkup, 'data-bridge-tab-label="TGIF Account"') !== false, 'DMR does not expose the authoritative TGIF session workflow.');
 check((bool)preg_match('/asr-connected-client-settings"[^>]* hidden/', $dmrMarkup), 'DMR still exposes the duplicate generic client-source path.');
+
+// 865: TGIF account content only on TGIF cards; Edit DMR on every managed DMR card.
+function dmrCardMarkup($network) {
+	$id = 'dmr_' . $network;
+	$lifecycle = ['available'=>true,'bridges'=>[$id=>['bridgeId'=>$id,'owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64),'resources'=>['x'],'willNotTouch'=>['y']]]];
+	ob_start();
+	asrSettingsBridgePanel(['id'=>$id,'mode'=>'dmr','cardType'=>'standard','node'=>'1002','title'=>'Test','dmrNetwork'=>$network,'architecture'=>'direct-dvswitch','backendMode'=>'managed'], [], [], $lifecycle);
+	return (string)ob_get_clean();
+}
+foreach(['tgif', 'freedmr', 'dmrplus', 'systemx'] as $network) {
+	$card = dmrCardMarkup($network);
+	check((bool)preg_match('/asr-standard-dmr-edit" data-bridge-tab-label="Edit DMR">/', $card) && strpos($card, 'data-edit-direct-dmr=') !== false, "$network card has no Edit DMR place.");
+	$tgifHidden = (bool)preg_match('/asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Account" data-dmr-network="' . $network . '" hidden>/', $card);
+	check($network === 'tgif' ? !$tgifHidden : $tgifHidden, "TGIF Account visibility is wrong on the $network card.");
+	check(strpos($card, 'TGIF Sessions') === false || $network === 'tgif', "$network card still shows TGIF Sessions.");
+}
+check(strpos($settingsSource, "/dmr/i.test(t) ? t + ' Bridge' : t + ' DMR Bridge'") !== false, 'Default DMR card title can still repeat DMR.');
+check(strpos($settingsSource, 'The bridge is already saved: you do not need to press Save All Bridge Changes.') !== false, 'Install result does not say the bridge is already saved.');
+check(strpos($settingsSource, 'Waiting to be removed:') !== false, 'Add Bridge refusal does not name the pending change.');
+ob_start();
+asrSettingsBridgePanel(['id'=>'zello','mode'=>'zello','cardType'=>'standard','node'=>'1010','title'=>'Zello','zelloRuntimeProfile'=>'external-isolated-v1'], [], [], ['available'=>true,'bridges'=>[]]);
+check(strpos((string)ob_get_clean(), 'asr-bridge-open-removal') !== false, 'Zello card has no Remove in the same place as other cards.');
+ob_start();
+asrSettingsBridgePanel(['id'=>'beacon','mode'=>'beacon','cardType'=>'standard','node'=>'1000','title'=>'Beacon'], [], [], ['available'=>false,'bridges'=>[]]);
+$beaconCard = (string)ob_get_clean();
+check(strpos($beaconCard, 'asr-bridge-removal-reason') !== false && strpos($beaconCard, 'Remove is unavailable') !== false, 'A blocked Remove does not say why.');
 check(strpos($dmrMarkup, 'name="bridgeDetailTitle[]"') !== false, 'Advanced client/talker heading lost its round-trip field name.');
 
 $display = postedBridge(['bridgeMode' => ['p25'], 'bridgeBackendMode' => ['display_only']]);
