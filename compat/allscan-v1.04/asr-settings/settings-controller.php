@@ -2687,7 +2687,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 					<?php if(!in_array($mode, ['zello','beacon'], true)): ?><?php echo asrSettingsSourceOption($cardRole, 'net', 'Net Bridge'); ?><?php endif; ?>
 				</select><small>Standard represents one fixed or externally managed bridge. Net Bridge is the selectable digital bridge role; the Unified Net Bridge shares private transport node 1999 across DMR, YSF, P25, NXDN, and M17.</small></label>
 				<input name="bridgeId[]" type="hidden" value="<?php echo asrSettingsH($id); ?>">
-				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.</small></label>
+				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.<?php if(!empty($id) && !$isolatedZello): ?> Changing this number on a saved bridge renumbers it everywhere when you save: AllStar restarts briefly and its links are restored.<?php endif; ?></small></label>
 				<label><span>Dashboard Name <small class="asr-field-requirement">Optional</small></span><input name="bridgeTitle[]" type="text" placeholder="New Digital Bridge" value="<?php echo asrSettingsH($bridge['title'] ?? ''); ?>"><small>The name operators see on the Bridges dashboard. Leave blank while adding a card to keep the draft label until you choose its mode.</small></label>
                 <label><span>Bridge → AllStar gain (dB)</span><input name="bridgeGainInDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'in')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?><small>Saved per bridge. Apply the bridge setup to activate gain changes.</small></label>
                 <label><span>AllStar → Bridge gain (dB)</span><input name="bridgeGainOutDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'out')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?></label>
@@ -3276,10 +3276,62 @@ function asrSettingsNetBridgeResetPayload(&$error) {
 	return ['confirmation' => $confirmation];
 }
 
+// Issue 866: changing the number of a saved bridge. Returns the moves
+// {bridgeId: newNode}, or null with a plain $error when one is not allowed.
+function asrSettingsRenumberMoves($existingBridges, $nextBridges, &$error) {
+	$error = '';
+	$before = [];
+	foreach((array)$existingBridges as $row) {
+		if(is_array($row) && (string)($row['id'] ?? '') !== '') $before[(string)$row['id']] = $row;
+	}
+	$moves = [];
+	foreach((array)$nextBridges as $row) {
+		$id = is_array($row) ? (string)($row['id'] ?? '') : '';
+		if($id === '' || !isset($before[$id])) continue;
+		$old = (string)($before[$id]['node'] ?? '');
+		$new = (string)($row['node'] ?? '');
+		if($old === $new) continue;
+		$label = asrSettingsBridgeLabel($before[$id]);
+		$mode = asrSettingsBridgeMode($before[$id]);
+		if(($before[$id]['cardType'] ?? 'standard') !== 'standard' || $old === '1999') {
+			$error = '“' . $label . '”: the Net Bridge number is fixed at 1999. Nothing was saved.';
+			return null;
+		}
+		if(!in_array($mode, ['dmr','ysf','p25','nxdn','m17'], true)) {
+			$error = '“' . $label . '”: ' . ($mode === 'dstar'
+				? 'D-Star cannot be renumbered here. Remove it and use + Add Bridge to install it on the new number.'
+				: ($mode === 'zello' ? 'Zello cannot be renumbered here. Remove it and install it again on the new number.'
+				: ($mode === 'beacon' ? 'Use the Beacon setup wizard to change the Beacon number.' : 'this bridge type cannot be renumbered yet.')))
+				. ' Nothing was saved.';
+			return null;
+		}
+		$moves[$id] = $new;
+	}
+	return $moves;
+}
+
+// Plan, then apply, in one helper call each. Returns true when nothing to do or done.
+function asrSettingsApplyRenumber($moves, &$error) {
+	$error = '';
+	if(!$moves) return true;
+	$plan = asrSettingsRunBridgeSetup('bridge-renumber-plan', ['moves' => $moves], $error);
+	if(!is_array($plan) || empty($plan['ok']) || !is_string($plan['digest'] ?? null)) {
+		if($error === '') $error = 'The new bridge numbers could not be checked.';
+		$error .= ' Nothing was saved.';
+		return false;
+	}
+	$done = asrSettingsRunBridgeSetup('bridge-renumber', ['moves' => $moves, 'planDigest' => $plan['digest']], $error);
+	if(!is_array($done) || empty($done['ok'])) {
+		if($error === '') $error = 'The bridge numbers were not changed.';
+		return false;
+	}
+	return true;
+}
+
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
 	$error = '';
 	$diagnostic = ['stage' => 'privileged_helper_not_executed'];
-	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'ambe-sticks', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
+	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'ambe-sticks', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update', 'bridge-renumber-plan', 'bridge-renumber'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
 	if(!function_exists('proc_open') || !is_executable(ASR_BRIDGE_SETUP_HELPER)) { $error = 'Bridge setup helper is not installed.'; return null; }
 	$hostSocket = '/run/allscan-reimagined-host/bridge-setup.sock';
 	$command = @filetype($hostSocket) === 'socket'
@@ -3708,6 +3760,10 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 						break;
 					}
 				}
+			}
+			if($isBridgeSave && $saveError === '') {
+				$renumberMoves = asrSettingsRenumberMoves($existingBridges, $bridges, $saveError);
+				if($saveError === '' && $renumberMoves) asrSettingsApplyRenumber($renumberMoves, $saveError);
 			}
 			if($saveError !== '') {
 				$config = asrSettingsReadConfig();
