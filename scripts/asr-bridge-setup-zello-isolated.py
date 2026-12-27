@@ -855,10 +855,11 @@ class HostLifecycle:
     LIB = Path("/usr/local/libexec/allscan-reimagined/zello-isolated")
 
     def __init__(self, uid, *, runner=subprocess.run, egress=None, migration=False,
-                 wall=None, sleep=None, snapshot=None, report=None):
+                 wall=None, sleep=None, snapshot=None, report=None, container=False):
         import time
         import runpy
         self.uid = uid
+        self.container = container  # False = read the provisioning profile
         self.runner = runner
         self.egress = egress if egress is not None else runpy.run_path(str(self.LIB/"asr-zello-egress.py"))
         self.wall = wall or time.time
@@ -867,6 +868,36 @@ class HostLifecycle:
         self.migration = migration
         self.started_at = None
         self.report = report or (lambda message: print(message, flush=True))
+
+    # Asterisk is a systemd service on native nodes and the allstarlink3-style
+    # container on Docker nodes (selected by the provisioning profile).
+    def asterisk_container(self):
+        if self.container is False:
+            import runpy
+            profile = runpy.run_path(str(HERE/"asr-provisioning-backend.py"))["load_profile"]()
+            self.container = profile.asterisk_container if profile is not None else None
+        return self.container
+
+    def asterisk_active(self):
+        container = self.asterisk_container()
+        if container is None:
+            return self.property("asterisk.service","ActiveState") == "active"
+        out, rc = self.command("/usr/bin/docker","inspect","--format","{{.State.Running}}",
+                               container,check=False)
+        return rc == 0 and out == "true"
+
+    def asterisk_rx(self, command):
+        container = self.asterisk_container()
+        if container is None:
+            return self.command("/usr/sbin/asterisk","-rx",command,check=False)
+        return self.command("/usr/bin/docker","exec",container,"asterisk","-rx",command,check=False)
+
+    def asterisk_restart(self):
+        container = self.asterisk_container()
+        if container is None:
+            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
+        else:
+            self.command("/usr/bin/docker","restart",container,timeout=120)
 
     def command(self, *args, check=True, timeout=30):
         result = self.runner(list(args), capture_output=True, text=True, timeout=timeout)
@@ -895,7 +926,7 @@ class HostLifecycle:
                                  or self.property(self.LEGACY,"ActiveState") != "active"))
                 or (not self.migration and legacy_load != "not-found")):
             raise RuntimeError("legacy Zello service state is not eligible")
-        if self.property("asterisk.service","ActiveState") != "active":
+        if not self.asterisk_active():
             raise RuntimeError("Asterisk must be active before installation")
         if self.containers():
             raise RuntimeError("existing isolated Zello containers")
@@ -914,7 +945,7 @@ class HostLifecycle:
                 raise RuntimeError("legacy Zello service did not stop cleanly")
         self.command("/usr/bin/systemctl","daemon-reload")
         if changed:
-            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
+            self.asterisk_restart()
         self.started_at = self.wall()
         self.command("/usr/bin/systemctl","start",self.SERVICE,timeout=90)
 
@@ -978,7 +1009,7 @@ class HostLifecycle:
             raise RuntimeError("fresh Zello channel authentication not verified")
         node = int(plan["bridgeNode"])
         for _ in range(20):
-            out,rc = self.command("/usr/sbin/asterisk","-rx",f"rpt stats {node}",check=False)
+            out,rc = self.asterisk_rx(f"rpt stats {node}")
             if not rc and f"NODE {node} STATISTICS" in out:
                 break
             self.sleep(.5)
@@ -1008,8 +1039,8 @@ class HostLifecycle:
             raise RuntimeError("retired Zello service is not safely stopped")
 
     def verify_retired_node(self,node):
-        out,rc=self.command("/usr/sbin/asterisk","-rx","rpt localnodes",check=False)
-        if (rc or self.property("asterisk.service","ActiveState")!="active"
+        out,rc=self.asterisk_rx("rpt localnodes")
+        if (rc or not self.asterisk_active()
                 or not re.search(r"(?m)^\s*Node\s*\n\s*-{4,}\s*$",out)):
             raise RuntimeError("retired Zello Asterisk verification unavailable")
         if re.search(rf"(?m)^\s*{node}\s*$",out):
@@ -1018,8 +1049,8 @@ class HostLifecycle:
     def restore_radio(self, changed):
         self.command("/usr/bin/systemctl","daemon-reload")
         if changed:
-            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
-            if self.property("asterisk.service","ActiveState") != "active":
+            self.asterisk_restart()
+            if not self.asterisk_active():
                 raise RuntimeError("Asterisk restoration not verified")
 
     def restore_firewall(self):
