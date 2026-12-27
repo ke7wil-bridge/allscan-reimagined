@@ -47,6 +47,12 @@ EPHEMERAL_WRITABLE_DESTINATIONS = {"/run/asr-standalone-admin"}
 # A change in the host worker/unit/tmpfiles contract requires an explicit,
 # qualified migration, rather than silently copying an incompatible installer.
 HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2
+# Format of everything one worker writes and another may have to recover:
+# transaction journal, public authority hold/record, host and volume backups.
+# A 641890 public update may hand off to a different worker only when both
+# declare the same number. Raise it whenever an older worker's state could no
+# longer be read or restored (the self-test pins the functions involved).
+RECOVERY_CONTRACT = 1
 RECOVERY_UNIT = "allscan-reimagined-container-update-recovery.service"
 RECOVERY_UNIT_TEXT = """[Unit]
 Description=Recover an interrupted ASR container update
@@ -788,6 +794,18 @@ def public_authority_admission(selected, container: dict, meta: dict) -> bool:
     return True
 
 
+def recovery_contract(source: bytes) -> int | None:
+    """Read a worker's declared recovery contract without executing it."""
+    try:
+        found = [ast.literal_eval(node.value) for node in ast.parse(source).body
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1
+                 and isinstance(node.targets[0], ast.Name)
+                 and node.targets[0].id == "RECOVERY_CONTRACT"]
+    except (SyntaxError, ValueError):
+        return None
+    return found[0] if len(found) == 1 and type(found[0]) is int else None
+
+
 def public_authority_candidate(staged: Path, job: str, release: dict, meta: dict,
                                pinned_offer: dict, host_files: dict[str, bytes]) -> dict:
     """Validate the exact downloaded target before preparing any public change.
@@ -801,12 +819,16 @@ def public_authority_candidate(staged: Path, job: str, release: dict, meta: dict
             or pinned_offer != {k: release.get(k) for k in ("version", "sha256")}):
         raise UpdateError("Public authority migration requires the exact confirmed offer")
     # A crash during helper replacement or rollback must not hand recovery to
-    # a worker that cannot interpret this journal. Require identical bytes
-    # on both sides until a versioned recovery handoff has been qualified.
+    # a worker that cannot interpret this journal. The running worker must be
+    # the installed one, and the release's worker must declare the same
+    # recovery contract.
     worker = Path(__file__).resolve()
     if (not host_existing(worker) or not host_existing(HOST_DEST / worker.name)
-            or worker.read_bytes() != (HOST_DEST / worker.name).read_bytes()
-            or host_files.get(worker.name) != worker.read_bytes()):
+            or worker.read_bytes() != (HOST_DEST / worker.name).read_bytes()):
+        raise UpdateError("Public authority recovery worker is not the installed updater")
+    target = host_files.get(worker.name)
+    if target is None or (target != worker.read_bytes()
+                          and recovery_contract(target) != RECOVERY_CONTRACT):
         raise UpdateError("Public authority recovery worker identity differs")
     payload = staged / "payload"
     unit = payload / "ops/talker-authority" / ECHOLINK_DOCKER_UNIT

@@ -1,0 +1,5 @@
+# ASRPlus package versions that shipped in a signed, published ASR release, newest last.
+# "<version> <content digest>"; digest = `python3 asrplus/package/release_guard.py --print`.
+# Add a line when a release is built; release_guard.py (run by the test suite) enforces it.
+# 0.4.0 is the package inside the published v1.0.0-rc.1 (checksum and signature verified).
+0.4.0 fc05bb02d2d16dc56f281941cce5c2cb59905d233d88da0504c842653a9b0c60

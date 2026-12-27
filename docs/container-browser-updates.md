@@ -134,6 +134,10 @@ The directory bind is a proposed contract, not an installed migration or permiss
 
 Authorization lifecycle acceptance requires all of the following on the exact reviewed package: opt-in observed without container recreation; revocation observed without container recreation; both candidate and previous-image recreation preserve only the current host authorization state; handled and boot recovery do not create or re-arm a marker; a failed producer remains disarmed; removal leaves the unit absent/inactive, the feed invalid, global debug zero, and no dedicated logger channel or open descriptor; and a subsequent public update still refuses any residual service or host marker. Offline updater and disposable Docker evidence can qualify the mechanics, but installed removal, boot recovery, and logger restoration remain live owner gates.
 
+### Updater changes on 641890
+
+A public update on 641890 may replace the host updater with a different one only when the release's updater declares the same `RECOVERY_CONTRACT` as the installed one, so either can recover an interrupted job. Raise the number when an older updater could no longer read or restore the newer one's journal or backups; such a release needs the reviewed host reapply first. Updaters up to rc.1.1 require byte-identical files, so moving one of them to a release with a changed updater also needs that reapply once.
+
 ### Separate recovery procedure for the existing 641890 EchoLink authority
 
 Recovery of the authority that failed during the Dec 11 rollback is not part of a private candidate install. Preserve the failed unit status, bounded journal extract, updater job status/transaction, rollback backup, both image identities, current Compose model, and dedicated logger evidence before changing anything. Confirm the restored web image is healthy, Asterisk and reflector start times are unchanged, and no update or recovery worker is active. The owner must then review and authorize a migration that creates the exact dedicated directory bind above without granting authority.
