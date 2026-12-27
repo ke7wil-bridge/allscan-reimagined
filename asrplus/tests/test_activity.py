@@ -124,6 +124,8 @@ class ActivityLog(unittest.TestCase):
         expected = {
             "setup/asrplus-bans": {"save", "ban", "unban"},
             "setup/asrplus-dtmf": {"save"},
+            "setup/asrplus-nodes": {"submit", "approve", "dismiss", "remove", "join-start", "finish",
+                                    "leave", "cancel-join"},
             "setup/asrplus-alerts": {"save", "test", "reporttest"},
             "setup/asrplus-capacity": {"save", "restart", "idle-save", "exempt-save", "recording-text",
                                        "recording-upload", "recording-on", "recording-off"},
