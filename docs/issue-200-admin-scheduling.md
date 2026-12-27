@@ -12,7 +12,7 @@ Times use the node's configured system timezone. During the fall DST transition,
 
 **Blocking links (#609).** Just before a Connect, Monitor or Local Monitor runs, the runner reads `rpt nodes` and `rpt lstats`. If the target is already reachable through another link, app_rpt would refuse the connect as "already connected". The runner then sends nothing and records an Error naming the blocking direct link. It finds that link by matching the target's adjacent links from the AllStarLink stats API against this node's direct links. When a schedule has **Disconnect a blocking link first**, only that identified link is disconnected (`ilink 11`), then the connect runs. If the blocker can't be identified, nothing is disconnected.
 
-**Dry Run Current Minute** invokes the native runner with `--dry-run`; it does not send AMI commands or modify scheduler claim state. Heartbeat and recent execution/error history appear on the same page.
+**Preview next runs (24 hours)** (#874) invokes the native runner with `--preview` and lists every enabled schedule that will fire in the next 24 hours (time, countdown, action). When nothing is due it says why: no schedules, all disabled, or the time of the next run. It never sends AMI commands or changes scheduler state. **Test now** on a saved schedule runs it once immediately with `--test-id=<id>` (real command, with a confirmation prompt; refused for Disconnect-all and disconnect-first entries). Heartbeat and recent execution/error history appear on the same page. The Scheduling page no longer carries a BETA label.
 
 ## Systemd timers
 

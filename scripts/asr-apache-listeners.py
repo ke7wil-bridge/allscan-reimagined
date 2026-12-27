@@ -215,9 +215,12 @@ def tailscale_serve_names(status: dict) -> list[str]:
         root = handlers.get("/") if isinstance(handlers, dict) else None
         proxy = str(root.get("Proxy", "")).rstrip("/") if isinstance(root, dict) else ""
         host = host.lower()
-        if (port == "443" and proxy in LOCAL_APACHE and host.endswith(".ts.net")
-                and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host) and host not in names):
-            names.append(host)
+        if (proxy in LOCAL_APACHE and host.endswith(".ts.net") and port.isdigit()
+                and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host)):
+            # The browser leaves :443 out of the Host header and keeps any other port.
+            name = host if port == "443" else f"{host}:{port}"
+            if name not in names:
+                names.append(name)
     return names
 
 
@@ -292,11 +295,11 @@ def self_test() -> None:
             "node-c.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "https://example.org"}}},
             "node-d.example.org:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1"}}},
             "node-e.tail1.ts.net:443": {"Handlers": {"/api": {"Proxy": "http://127.0.0.1:80"}}}}}
-        assert tailscale_serve_names(serve) == ["node-a.tail1.ts.net"]
+        assert tailscale_serve_names(serve) == ["node-a.tail1.ts.net", "node-b.tail1.ts.net:8443"]
         assert tailscale_serve_names({"Web": "bad"}) == [] and tailscale_serve_names([]) == []
         TRUSTED_TLS_HOSTS.write_text("radio.example.org\n", encoding="utf-8")
-        assert trust_tailscale_serve(serve) == ["node-a.tail1.ts.net"]
-        assert TRUSTED_TLS_HOSTS.read_text(encoding="utf-8") == "radio.example.org\nnode-a.tail1.ts.net\n"
+        assert trust_tailscale_serve(serve) == ["node-a.tail1.ts.net", "node-b.tail1.ts.net:8443"]
+        assert TRUSTED_TLS_HOSTS.read_text(encoding="utf-8") == "radio.example.org\nnode-a.tail1.ts.net\nnode-b.tail1.ts.net:8443\n"
         assert stat.S_IMODE(TRUSTED_TLS_HOSTS.stat().st_mode) == 0o644
         assert trust_tailscale_serve(serve) == [], "names are added once"
         TRUSTED_TLS_HOSTS.unlink()
