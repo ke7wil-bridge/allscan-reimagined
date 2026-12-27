@@ -493,6 +493,10 @@ check(strpos((string)ob_get_clean(), 'asr-bridge-open-removal') !== false, 'Zell
 ob_start();
 asrSettingsBridgePanel(['id'=>'beacon','mode'=>'beacon','cardType'=>'standard','node'=>'1000','title'=>'Beacon'], [], [], ['available'=>false,'bridges'=>[]]);
 $beaconCard = (string)ob_get_clean();
+check(!preg_match('/<button class="asr-bridge-delete" type="button" disabled/', $beaconCard), 'Beacon Remove in the header is still disabled.');
+ob_start();
+asrSettingsBridgePanel(['id'=>'dmr_x','mode'=>'dmr','cardType'=>'standard','node'=>'1002','title'=>'X'], [], [], ['available'=>false,'bridges'=>[]]);
+$beaconCard = (string)ob_get_clean();
 check(strpos($beaconCard, 'asr-bridge-removal-reason') !== false && strpos($beaconCard, 'Remove is unavailable') !== false, 'A blocked Remove does not say why.');
 check(strpos($dmrMarkup, 'name="bridgeDetailTitle[]"') !== false, 'Advanced client/talker heading lost its round-trip field name.');
 

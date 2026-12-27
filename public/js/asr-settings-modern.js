@@ -35,9 +35,10 @@
 
 (function (root) {
   'use strict'
-  var definitions = [['basics','Basics'],['controls','Controls & Permissions'],['clients','Client Data'],['diagnostics','Status'],['advanced','Advanced']]
+  var definitions = [['basics','Basics'],['edit','Edit DMR'],['controls','Controls & Permissions'],['clients','Client Data'],['diagnostics','Status'],['advanced','Advanced']]
   function sectionTab(section) {
     if (section.matches('.asr-card-basics-section,.asr-backend-choice-section')) return 'basics'
+    if (section.matches('.asr-standard-dmr-edit')) return 'edit'
     if (section.matches('.asr-destination-permission-section,.asr-standard-bridge-settings')) return 'controls'
     if (section.matches('.asr-standard-dmr-tgif,.asr-connected-client-settings')) return 'clients'
     if (section.matches('.asr-backend-readiness-section')) return 'diagnostics'

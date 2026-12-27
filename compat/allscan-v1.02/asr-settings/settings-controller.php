@@ -2575,7 +2575,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				</span>
 				<?php if(!$modernUi): ?><span class="asr-settings-toggle-icon" aria-hidden="true">+</span><?php endif; ?>
 			</button>
-			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown', !$isolatedZello); ?>
+			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown' && $mode !== 'beacon', !$isolatedZello); ?>
 		</div>
 		<?php else: ?>
             <div class="asr-bridge-panel-header">
@@ -2586,7 +2586,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
-		<?php if($ownershipState === 'unknown' && !$unifiedNetMode && !$isolatedZello): ?>
+		<?php if($ownershipState === 'unknown' && !$unifiedNetMode && !$isolatedZello && $mode !== 'beacon'): ?>
 		<p class="asr-settings-inline-note asr-bridge-removal-reason">Remove is unavailable right now: ASR cannot yet verify who manages this bridge, so it will not offer to delete it. Reload Settings. If this stays, the bridge's saved settings may have been changed outside ASR.</p>
 		<?php endif; ?>
 		<?php if($isolatedZello): ?>
