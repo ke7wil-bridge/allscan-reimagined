@@ -6136,7 +6136,7 @@ if($asrTimerSelected !== '') {
 		var keepBox = document.querySelector('[data-bridge-setup-keep-tg]');
 		if(keepField && keepBox) {
 			keepField.hidden = !(isDmr && path === 'standard' && ['freedmr', 'systemx'].indexOf(dmrNetwork) !== -1);
-			if(keepBox.dataset.network !== dmrNetwork) { keepBox.dataset.network = dmrNetwork; keepBox.checked = false; }
+			if(keepBox.dataset.network !== dmrNetwork || keepField.hidden) { keepBox.dataset.network = dmrNetwork; keepBox.checked = false; }
 			refreshKeepTg();
 		}
 		var optionsHelp = document.querySelector('[data-bridge-setup-dmr-options-help]');
