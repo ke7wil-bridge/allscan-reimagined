@@ -265,6 +265,23 @@ class Service(unittest.TestCase):
         self.write_config(limit=2)
         self.assertTrue(self.reserve(2, "2002")["ok"])
 
+    def test_numeric_group_socket_is_never_world_connectable_and_a_wrong_group_is_refused(self):
+        """Docker: the unit runs with the container's gid as its own group; nothing is chowned."""
+        mine = Path(self.temp.name) / "mine.sock"
+        thread = threading.Thread(target=capd.serve, args=(self.service, mine, str(os.getgid())), daemon=True)
+        thread.start()
+        for _ in range(100):
+            if mine.exists():
+                mode = mine.stat().st_mode & 0o777
+                self.assertEqual(mode & 0o002, 0, "others may never connect, not even while it starts")
+                if mode == 0o660:  # the service sets this just after it creates the socket
+                    break
+            time.sleep(0.02)
+        self.assertEqual(mine.stat().st_mode & 0o777, 0o660)
+        other = Path(self.temp.name) / "other.sock"
+        with self.assertRaises(ValueError):
+            capd.serve(self.service, other, str(os.getgid() + 1))
+
     def test_socket_round_trip_is_canonical_only(self):
         path = Path(self.temp.name) / "s.sock"
         import grp
@@ -277,10 +294,18 @@ class Service(unittest.TestCase):
             time.sleep(0.02)
 
         def ask(raw: bytes) -> dict:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
-                sock.connect(str(path))
-                sock.sendall(raw)
-                return json.loads(sock.recv(4096))
+            # The socket file appears at bind(), a moment before listen(); retry until it accepts.
+            for attempt in range(100):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+                    try:
+                        sock.connect(str(path))
+                    except (ConnectionRefusedError, FileNotFoundError):
+                        if attempt == 99:
+                            raise
+                        time.sleep(0.02)
+                        continue
+                    sock.sendall(raw)
+                    return json.loads(sock.recv(4096))
 
         request = {"channel_id": "c9", "identity": "2001", "identity_verified": True, "ingress": "native",
                    "operation": "reserve", "runtime_generation": "g1", "token": "t9"}
@@ -408,6 +433,14 @@ class Installer(unittest.TestCase):
         self.assertEqual(capacity.desired(env, lambda _c: policy)["limit"], 7)
         (self.root / capacity.LOCAL_OFF).write_text("off\n")
         self.assertEqual(capacity.desired(env, lambda _c: policy)["capacity"], 0)
+
+
+    def test_status_shows_local_off(self):
+        env = capacity.Env(self.root, runner=FakeNode(self.root))
+        self.assertFalse(capacity.status(env)["localOff"])
+        (self.root / "etc/asrplus").mkdir(parents=True, exist_ok=True)
+        (self.root / capacity.LOCAL_OFF).write_text("off\n")
+        self.assertTrue(capacity.status(env)["localOff"])
 
 
 class NetworkSettings(unittest.TestCase):

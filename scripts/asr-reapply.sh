@@ -365,6 +365,7 @@ fi
 
 install -o root -g root -m 755 "$MASTER_DIR/bin/allscan_wt_clients.sh" /usr/local/bin/allscan_wt_clients.sh
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-asterisk-read.sh" /usr/local/sbin/allscan-reimagined-asterisk-read
+install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-reboot-helper.sh" /usr/local/sbin/allscan-reimagined-reboot
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-friendly-names.php" /usr/local/sbin/allscan-reimagined-friendly-names
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-bridge-clients.php" /usr/local/sbin/allscan-reimagined-bridge-clients
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-manager-perms.sh" /usr/local/sbin/allscan-reimagined-manager-perms
@@ -478,7 +479,11 @@ done
 # renderer and its status helper before any runtime mutation.
 install -o root -g root -m 644 "$MASTER_DIR/scripts/asr_bridge_status.py" /usr/local/libexec/allscan-reimagined/asr_bridge_status.py
 # Bridge-path Kick/Ban adapter shared by the YSF/P25/NXDN filter and M17 (#708).
-install -o root -g root -m 644 "$MASTER_DIR/scripts/asr_kick_admin.py" /usr/local/libexec/allscan-reimagined/asr_kick_admin.py
+# Rollback runs this newer reapply against an older release tree that predates
+# the file (#708 boundary, e.g. rc.1 -> 8.9.6); install only what it ships.
+if [ -f "$MASTER_DIR/scripts/asr_kick_admin.py" ]; then
+  install -o root -g root -m 644 "$MASTER_DIR/scripts/asr_kick_admin.py" /usr/local/libexec/allscan-reimagined/asr_kick_admin.py
+fi
 # Zello setup imports its session patch from the helper's own directory (#372).
 # Keep the existing sbin entry point and install the matching sibling too.
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-zello-session-patch.py" \
@@ -1494,6 +1499,7 @@ fi
 cat > /etc/sudoers.d/allscan-reimagined <<EOF
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/bin/allscan_wt_clients.sh
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asterisk-read
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-version-drift --review-preview
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-version-drift --review-approve
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-friendly-names
@@ -1892,7 +1898,11 @@ ServerSignature Off
 EOF
   a2enmod headers deflate >/dev/null
   a2enconf allscan-reimagined >/dev/null
-  python3 "$MASTER_DIR/scripts/asr-apache-listeners.py" configure-polling-logs
+  # Rollback runs this newer reapply against an older tree whose helper may
+  # not know this subcommand yet; skip it there.
+  if grep -q 'configure-polling-logs' "$MASTER_DIR/scripts/asr-apache-listeners.py"; then
+    python3 "$MASTER_DIR/scripts/asr-apache-listeners.py" configure-polling-logs
+  fi
   apache2ctl configtest
   # A graceful reload leaves long-lived PHP/SSE workers running with the
   # previous release code and shared-cache schema. Fully replace those

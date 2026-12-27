@@ -36,7 +36,7 @@ pageInit();
 
 	<section id="getting-started" class="asr-instructions-section">
 		<h2>Getting Started</h2>
-		<p>RC.1 keeps the original AllScan and AllScan Reimagined side by side:</p>
+		<p>RC.1.1 keeps the original AllScan and AllScan Reimagined side by side:</p>
 		<div class="asr-instructions-compare">
 			<article>
 				<h3>Original AllScan</h3>
@@ -73,6 +73,7 @@ pageInit();
 				<article><h3>Passkeys (optional)</h3><p>A passkey lets you sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. Your password always keeps working and is how you recover from a lost device. Passkeys need the node to be reached over HTTPS at a proper web address, and an administrator with terminal access switches them on. When they are on, <strong>Settings → My Account → Manage Passkeys</strong> lists yours. To add one, enter your password and a name. If you already have a passkey, ASR first asks you to confirm with it, so someone who only knows your password cannot quietly add their own. When a passkey is added from one browser, your other browsers show a one-time <strong>New passkey on your account</strong> notice. Choose <strong>Review passkeys</strong>, or <strong>I added this</strong> if it was you. If it was not you, remove the passkey and change your password. A passkey sign-in lasts at most seven days, each device signs in separately, and a new browser tab asks you to confirm it is you.</p></article>
 			<article><h3>Themes &amp; ST:ASL</h3><p>Theme selection is a browser preference rather than a node-level Settings value. Available themes include Dark Side, Bright Side, Deep Ocean, Matrix, and ST:ASL. ST:ASL uses four desktop header controls—<strong>Menu</strong>, <strong>Resources</strong>, <strong>Theme</strong>, and <strong>Lookup</strong>—while Menu opens the same shared menu hierarchy used by the other themes.</p></article>
 			<article><h3>Menu, Resources &amp; Support</h3><p>The menu has Admin, Theme, Resources, Lookup, Support &amp; Feedback, and <strong>Donate to ASR</strong>. Support &amp; Feedback is for bugs, questions and feature requests. Donate to ASR is optional and separate from support.</p></article>
+			<article><h3>ASR Assist (optional)</h3><p>ASR Assist answers questions about your node. It is off until you turn it on at <strong>Settings → My Account → ASR Assist</strong>. <strong>Quick answers</strong> are free and never leave your node. You can also use <strong>a cloud model</strong> with your own account and key, which may cost money. Only the items you tick are shared, and passwords and keys never are. The full step-by-step guide is <strong>docs/asr-assist-guide.md</strong> on GitHub (github.com/ke7wil-bridge/allscan-reimagined).</p></article>
 		</div>
 	</section>
 

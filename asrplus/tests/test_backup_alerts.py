@@ -67,7 +67,7 @@ class BackupAlerts(unittest.TestCase):
     def write(self):
         feed = self.root / alerts.MASTER_FEED
         feed.parent.mkdir(parents=True, exist_ok=True)
-        feed.write_text(json.dumps({"generated_epoch": self.now}))
+        feed.write_text(json.dumps({"generatedEpoch": self.now}))
         self.env.remote_status.mkdir(parents=True, exist_ok=True)
         status = {"generated_epoch": self.now - self.age}
         if self.backup is not None:

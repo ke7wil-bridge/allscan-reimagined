@@ -1284,7 +1284,7 @@ function asrSettingsModernNav($activeSection) {
 	echo '<nav class="asr-settings-nav" aria-label="Settings categories">';
 	echo '<div class="asr-settings-nav-heading"><strong>Settings</strong><span>Choose a task</span></div>';
 	$accountClass = $activeSection === 'account' ? ' class="asr-settings-nav-account is-active" aria-current="page"' : ' class="asr-settings-nav-account"';
-	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, and password</span></a>';
+	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, ASR Assist, and password</span></a>';
 	if(!adminUser()) {
 		echo '<a href="?section=appearance"' . ($activeSection === 'appearance' ? ' aria-current="page"' : '') . '><strong>Appearance &amp; Display</strong><span>Personal display preferences</span></a>';
 		echo '</nav>';
@@ -1311,6 +1311,18 @@ function asrSettingsAccountPostValid($user) {
 	return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
 		&& asrSettingsRollbackPostIsSameOrigin(true)
 		&& $token !== '' && is_string($posted) && hash_equals($token, $posted);
+}
+
+function asrSettingsAssistantAssets() {
+	$html = @file_get_contents(dirname(__DIR__) . '/assistant-settings.html');
+	if(!is_string($html) || !preg_match_all('/<(script|link)\b[^>]*>/i', $html, $tags, PREG_SET_ORDER)) return;
+	foreach($tags as $tag) {
+		if(!preg_match('/(?:src|href)="([A-Za-z0-9_\/.\-]+\/assets\/[A-Za-z0-9_.\-]+\.(?:js|css))"/', $tag[0], $url)) continue;
+		$u = asrSettingsH($url[1]);
+		if(strtolower($tag[1]) === 'script') echo '<script type="module" src="' . $u . '"></script>';
+		elseif(stripos($tag[0], 'modulepreload') !== false) echo '<link rel="modulepreload" href="' . $u . '">';
+		else echo '<link rel="stylesheet" href="' . $u . '">';
+	}
 }
 
 function asrSettingsRenderAccount($userModel, &$user) {
@@ -1398,6 +1410,8 @@ function asrSettingsRenderAccount($userModel, &$user) {
 			<section class="asr-account-flat-form asr-account-passkeys"><header><h3>Passkeys</h3><p>Sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. Your password always keeps working.</p></header>
 			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?passkeys=1'); ?>">Manage Passkeys</a></div></section>
 			<?php endif; ?>
+			<section id="asr-assist" class="asr-account-flat-form asr-account-assistant"><header><h3>ASR Assist</h3><p>Voice, microphone and, for admins, the on/off switch and answer options.</p></header>
+			<div id="asr-assistant-root"><p>Loading ASR Assist settings…</p></div><?php asrSettingsAssistantAssets(); ?></section>
 		</main>
 	</div>
 	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
@@ -1423,20 +1437,42 @@ function asrSettingsSaveCsrfToken($user) {
 
 // Reverse proxy support is opt-in through a root-controlled host allowlist.
 // A direct remote client cannot use a forwarded header to assert TLS.
-function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null): string {
+// Lines of a root-owned, non-writable regular file, or null when the file is
+// missing or unsafe. Used for the proxy trust lists below.
+function asrSettingsRootOwnedLines(string $path): ?array {
+	$info = @lstat($path);
+	if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
+		|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
+		|| $info['size'] > 8192)
+		return null;
+	$lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+	return is_array($lines) ? $lines : null;
+}
+
+function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null, ?array $trustedProxies = null): string {
 	if(!empty($server['HTTPS']) && strtolower((string) $server['HTTPS']) !== 'off')
 		return 'https';
-	if(!in_array((string) ($server['REMOTE_ADDR'] ?? ''), ['127.0.0.1', '::1'], true)
-		|| ($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
+	if(($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
 		return 'http';
-	if($trustedHosts === null) {
-		$path = '/etc/allscan-reimagined-trusted-loopback-tls-hosts';
-		$info = @lstat($path);
-		if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
-			|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
-			|| $info['size'] > 8192)
+	$remote = (string) ($server['REMOTE_ADDR'] ?? '');
+	if(!in_array($remote, ['127.0.0.1', '::1'], true)) {
+		// Docker publishes the Tailscale Serve target through the bridge, so the
+		// proxy arrives from the container gateway. Only exact addresses in the
+		// root-owned file are trusted; never a range, never a client header.
+		if($trustedProxies === null)
+			$trustedProxies = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-proxies');
+		if(!is_array($trustedProxies) || $remote === '' || !filter_var($remote, FILTER_VALIDATE_IP))
 			return 'http';
-		$trustedHosts = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+		$listed = false;
+		foreach($trustedProxies as $proxy) {
+			if(is_string($proxy) && hash_equals(strtolower(trim($proxy)), strtolower($remote)))
+				$listed = true;
+		}
+		if(!$listed)
+			return 'http';
+	}
+	if($trustedHosts === null) {
+		$trustedHosts = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-loopback-tls-hosts');
 		if(!is_array($trustedHosts))
 			return 'http';
 	}
@@ -2279,6 +2315,41 @@ function asrSettingsReadYsfHostsUpload($bridgeId, &$error) {
 		return null;
 	}
 	return $content;
+}
+
+function asrSettingsContainerUpdateMode() {
+	return strtolower(trim((string) getenv('ASR_UPDATE_MODE'))) === 'container';
+}
+
+// Docker/container nodes go back through the container updater (the same one the
+// dashboard's Update ASR dialog uses), not the native-install rollback helper.
+function asrSettingsContainerRollbackOffer(&$error) {
+	$error = '';
+	$helper = '/usr/local/sbin/allscan-reimagined-updater';
+	if(!function_exists('exec') || !is_executable($helper)) {
+		$error = 'Going back is not available: the container update tools are missing. Ask the node administrator to re-apply the ASR host tools.';
+		return null;
+	}
+	$output = [];
+	$status = 1;
+	exec('timeout 10 sudo -n ' . escapeshellarg($helper) . ' --check-json 2>/dev/null', $output, $status);
+	$data = json_decode(implode("\n", $output), true);
+	if($status !== 0 || !is_array($data) || empty($data['ok'])) {
+		$error = 'Going back is not available right now: the update service did not answer. Try again in a minute.';
+		return null;
+	}
+	$info = isset($data['rollback']) && is_array($data['rollback']) ? $data['rollback'] : [];
+	if(empty($info['available'])) {
+		$reason = isset($info['reason']) && is_string($info['reason']) ? asrSettingsCleanText($info['reason'], 180) : '';
+		$error = 'Going back is not available: ' . ($reason !== '' ? $reason : 'no earlier version is saved.');
+		return null;
+	}
+	$version = isset($info['toVersion']) && is_string($info['toVersion']) ? $info['toVersion'] : '';
+	if(!preg_match('/^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?$/D', $version)) {
+		$error = 'Going back is not available: the saved version could not be read.';
+		return null;
+	}
+	return ['label' => $version];
 }
 
 function asrSettingsRollbackCandidates($currentVersion, &$error) {
@@ -3227,7 +3298,16 @@ if($setupDmrIdDefault < 1 || $setupDmrIdDefault > 9999999) {
 }
 $currentAsrVersion = defined('ASR_REIMAGINED_VERSION_LABEL') ? ASR_REIMAGINED_VERSION_LABEL : 'Current ASR version';
 $rollbackListError = '';
-$rollbackCandidates = asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError);
+$rollbackContainerMode = asrSettingsContainerUpdateMode();
+$rollbackContainerOffer = null;
+if($rollbackContainerMode) {
+	// The updater check takes a few seconds: only run it when this section is shown.
+	if(!$modernSettings || $modernSettingsSection === 'system')
+		$rollbackContainerOffer = asrSettingsContainerRollbackOffer($rollbackListError);
+	$rollbackCandidates = [];
+} else {
+	$rollbackCandidates = asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError);
+}
 $rollbackCandidateById = [];
 foreach($rollbackCandidates as $candidate)
 	$rollbackCandidateById[$candidate['id']] = $candidate;
@@ -3903,7 +3983,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			</div>
 			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note">Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
 			<div class="asr-settings-actions"><button form="asrBridgeSetupControls" type="button" data-bridge-setup-preview>Check Setup</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-cancel>Cancel</button></div>
-			<div data-bridge-setup-output aria-live="polite" hidden></div>
+			<div class="asr-bridge-setup-status" data-bridge-setup-output aria-live="polite" hidden></div>
 		</div>
 		<p class="asr-settings-inline-note">After saving bridge changes, refresh the main ASR page. If an old name remains, perform a hard refresh: Ctrl+Shift+R on Windows/Linux or Command+Shift+R on Mac. On a phone, close the ASR tab and reopen it.</p>
 		<p class="asr-settings-help-action"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-cards')); ?>">Open Full Reimagined Help</a></p>
@@ -4068,8 +4148,11 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<div class="asr-rollback-controls">
 			<label for="asrRollbackSelect">
 				<span>Previous Version</span>
-				<select id="asrRollbackSelect"<?php echo empty($rollbackCandidates) ? ' disabled' : ''; ?>>
+				<select id="asrRollbackSelect"<?php echo (empty($rollbackCandidates) && !$rollbackContainerOffer) ? ' disabled' : ''; ?>>
 					<option value="">Select a previous version</option>
+					<?php if($rollbackContainerOffer): ?>
+						<option value="container" data-version="<?php echo asrSettingsH($rollbackContainerOffer['label']); ?>"><?php echo asrSettingsH($rollbackContainerOffer['label']); ?></option>
+					<?php endif; ?>
 					<?php foreach($rollbackCandidates as $candidate): ?>
 						<option value="<?php echo asrSettingsH($candidate['id']); ?>" data-version="<?php echo asrSettingsH($candidate['label']); ?>"><?php echo asrSettingsH($candidate['label']); ?></option>
 					<?php endforeach; ?>
@@ -4079,7 +4162,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		</div>
 		<?php if($rollbackListError): ?>
 			<p class="asr-rollback-status"><?php echo asrSettingsH($rollbackListError); ?></p>
-		<?php elseif(empty($rollbackCandidates)): ?>
+		<?php elseif(empty($rollbackCandidates) && !$rollbackContainerOffer): ?>
 			<p class="asr-rollback-status">No valid previous ASR versions are currently available.</p>
 		<?php endif; ?>
 
@@ -4255,6 +4338,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '16', 10) : 16;
 	var diagnosticsLoaded = false;
 	var rollbackSelect = document.getElementById('asrRollbackSelect');
+	var rollbackContainerMode = <?php echo $rollbackContainerMode ? 'true' : 'false'; ?>;
 	var rollbackReview = document.getElementById('asrRollbackReview');
 	var rollbackForm = document.getElementById('asrRollbackForm');
 	var rollbackId = document.getElementById('asrRollbackId');
@@ -4677,7 +4761,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	function selectedRollbackOption() {
 		if(!rollbackSelect || rollbackSelect.selectedIndex < 1) return null;
 		var option = rollbackSelect.options[rollbackSelect.selectedIndex];
-		if(!option || !/^\d{8}-\d{6}$/.test(option.value)) return null;
+		if(!option || !(/^\d{8}-\d{6}$/.test(option.value) || (rollbackContainerMode && option.value === 'container'))) return null;
 		return option;
 	}
 	function updateRollbackButton() {
@@ -4771,6 +4855,62 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		};
 		poll();
 	}
+	function containerRollbackFailed(message) {
+		rollbackInProgress = false;
+		closeRollbackDialog();
+		if(rollbackConfirm) { rollbackConfirm.disabled = false; rollbackConfirm.textContent = 'Confirm Rollback'; }
+		updateRollbackButton();
+		setRollbackProgress('failed', 'ROLLBACK COULD NOT START', message);
+	}
+	function pollContainerRollback(jobId) {
+		var attempts = 0;
+		var poll = function () {
+			attempts++;
+			fetch(asrBase + '/asr-api.php?action=update-job-status&jobId=' + encodeURIComponent(jobId), { credentials: 'same-origin', cache: 'no-store' })
+				.then(function (response) { return response.json().then(function (payload) { return { ok: response.ok, payload: payload || {} }; }); })
+				.then(function (result) {
+					var payload = result.payload;
+					var state = payload.state ? String(payload.state) : '';
+					// An error answer (login expired, busy, updater down) is a failed check, not progress.
+					if(state !== 'failed' && (!result.ok || payload.ok === false || !state)) throw new Error('status unavailable');
+					if(state === 'complete') { showRollbackCompleteDialog(); return; }
+					if(state === 'failed') {
+						rollbackInProgress = false;
+						setRollbackProgress('failed', 'ROLLBACK FAILED', 'The rollback did not finish. Reopen ASR and check the installed version before trying again.');
+						return;
+					}
+					setRollbackProgress('running', 'ROLLBACK IN PROGRESS — DO NOT LEAVE THIS PAGE', 'Keep this page open while ASR goes back to ' + (rollbackQueuedVersion || 'the previous version') + '. ASR will be briefly unavailable.');
+					window.setTimeout(poll, 2000);
+				})
+				.catch(function () {
+					// The container restarts during a rollback, so a few failed checks are expected.
+					if(attempts < 450) window.setTimeout(poll, 2000);
+					else setRollbackProgress('failed', 'ROLLBACK STATUS COULD NOT BE CONFIRMED', 'Reopen ASR and verify the installed version before trying another rollback.');
+				});
+		};
+		poll();
+	}
+	function startContainerRollback() {
+		var option = selectedRollbackOption();
+		rollbackQueuedVersion = option ? (option.getAttribute('data-version') || option.textContent || '') : '';
+		rollbackConfirm.disabled = true;
+		rollbackConfirm.textContent = 'Starting Rollback…';
+		if(rollbackReview) rollbackReview.disabled = true;
+		fetch(asrBase + '/asr-api.php?action=update-rollback', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'X-ASR-Requested-With': 'asr-update-control' } })
+			.then(function (response) { return response.json().then(function (payload) { return { ok: response.ok, payload: payload || {} }; }); })
+			.then(function (result) {
+				var jobId = String(result.payload.jobId || '');
+				if(!result.ok || result.payload.ok === false || !/^\d{8}-\d{6}-[a-f0-9]{8}$/.test(jobId))
+					throw new Error(result.payload.error || 'The rollback could not be started.');
+				rollbackInProgress = true;
+				closeRollbackDialog();
+				setRollbackProgress('queued', 'ROLLBACK IN PROGRESS — DO NOT LEAVE THIS PAGE', 'Keep this page open. Do not close it, reload it, use the browser Back button, or navigate elsewhere while the safety backup begins.');
+				pollContainerRollback(jobId);
+			})
+			.catch(function (error) {
+				containerRollbackFailed(error && error.message ? error.message : 'The rollback could not be started.');
+			});
+	}
 	if(rollbackSelect)
 		rollbackSelect.addEventListener('change', updateRollbackButton);
 	if(rollbackReview)
@@ -4790,6 +4930,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	});
 	if(rollbackConfirm) {
 		rollbackConfirm.addEventListener('click', function () {
+			if(rollbackContainerMode && pendingRollbackId === 'container') {
+				startContainerRollback();
+				return;
+			}
 			if(!rollbackForm || !rollbackId || !rollbackConfirmation || !/^\d{8}-\d{6}$/.test(pendingRollbackId))
 				return;
 			rollbackId.value = pendingRollbackId;
@@ -5010,6 +5154,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupPlanDigest = '';
 		if(setupInstall) setupInstall.disabled = true;
 		if(setupOutput) setupOutput.textContent = '';
+		setBridgeSetupState('');
 		var unifiedFields = document.querySelector('[data-net-bridge-setup]');
 		if(unifiedFields) unifiedFields.hidden = !isUnifiedNet;
 		if(isUnifiedNet) updateNetModeSelection();
@@ -5128,6 +5273,37 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				.finally(function() { button.disabled = false; });
 		});
 	});
+	// Status colors and the spinner come from data-state (#880); the text always says it too.
+	function setBridgeSetupState(state) {
+		if(!setupOutput) return;
+		if(state) setupOutput.setAttribute('data-state', state); else setupOutput.removeAttribute('data-state');
+	}
+	// A finished install reloads Settings, so keep its result for the next page.
+	var bridgeInstallResultKey = 'asrBridgeInstallResult';
+	function saveBridgeInstallResult(label, node) {
+		try { window.sessionStorage.setItem(bridgeInstallResultKey, JSON.stringify({label:String(label), node:String(node), at:Date.now()})); } catch(error) {}
+	}
+	function showSavedBridgeInstallResult() {
+		var saved = null;
+		try { saved = JSON.parse(window.sessionStorage.getItem(bridgeInstallResultKey) || 'null'); window.sessionStorage.removeItem(bridgeInstallResultKey); } catch(error) { return; }
+		if(!saved || !/[?&]asrSetupRefresh=/.test(window.location.search) || Date.now() - saved.at > 120000) return;
+		var input = Array.prototype.filter.call(document.querySelectorAll('input[name="bridgeNode[]"]'), function(field) { return field.value === saved.node; })[0];
+		var card = input ? input.closest('.asr-bridge-settings-row, .asr-unified-net-bridge-settings') : null;
+		var target = card || document.querySelector('.asr-bridge-settings-table');
+		if(!target) return;
+		var section = target.closest('.asr-settings-section');
+		if(section && section.classList.contains('is-collapsed')) setSectionExpanded(section, true);
+		var banner = document.createElement('div');
+		banner.className = 'asr-bridge-setup-status';
+		banner.setAttribute('data-state', 'success');
+		banner.setAttribute('data-bridge-install-result', '');
+		banner.setAttribute('role', 'status');
+		banner.textContent = saved.label + ' bridge installed on node ' + saved.node + '.';
+		target.parentNode.insertBefore(banner, card || target);
+		banner.scrollIntoView({block:'center'});
+	}
+	if(document.readyState === 'complete') showSavedBridgeInstallResult();
+	else window.addEventListener('load', showSavedBridgeInstallResult);
 	function renderBridgeSetupError(error, fallback) {
 		if(!setupOutput) return;
 		setupOutput.hidden = false;
@@ -5137,6 +5313,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var runtime = error && error.runtimeDiagnostic && error.runtimeDiagnostic.classification
 			? '\nRuntime diagnosis: ' + error.runtimeDiagnostic.classification.replace(/_/g, ' ') : '';
 		setupOutput.textContent = 'Installation failed' + stage + ':\n' + (error && error.message ? error.message : fallback) + runtime;
+		setBridgeSetupState('failed');
+		if(setupOutput.scrollIntoView) setupOutput.scrollIntoView({block:'nearest'});
 		if(setupInstall) {
 			setupInstall.hidden = false;
 			setupInstall.disabled = !/^[a-f0-9]{64}$/.test(setupPlanDigest);
@@ -5307,6 +5485,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(setupOutput) setupOutput.hidden = false;
 		var modeLabel = currentSetupMode() === 'dstar' ? 'D-Star' : currentSetupMode().toUpperCase();
 		setupOutput.removeAttribute('role');
+		setBridgeSetupState('running');
 		if(action.endsWith('-plan')) setupOutput.textContent = 'Detecting this ASL3 system and validating the ' + modeLabel + ' installation plan…'; else if(action === 'beacon-install') setupOutput.textContent = beaconPreview && beaconPreview.vendorActivationPending ? 'Activating Beacon and verifying AllStar transport…' : 'Downloading and installing the authorized Beacon runtime…'; else setupOutput.textContent = 'Installing the ' + modeLabel + ' bridge. This may compile pinned software; DO NOT CLOSE THIS PAGE…';
 		requestDispatched = true;
 		return fetch(window.location.href.split('#')[0], {
@@ -5326,6 +5505,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	}
 	function renderBridgeSetupPlan(result) {
 		if(setupOutput) setupOutput.hidden = false;
+		setBridgeSetupState('');
 		var mode = currentSetupMode();
 		var label = mode.toUpperCase();
 		var ports = result.ports || {};
@@ -5432,6 +5612,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
             if(mode === 'beacon' && result.vendorStageOnly === true) {
                 setupPlanDigest = '';
                 setupOutput.textContent = 'Official Beacon runtime installed. Checking the local transport before activation…';
+                setBridgeSetupState('running');
                 function sameBeaconSetup() {
                     return currentSetupMode() === 'beacon' && currentSetupPath() === 'standard' &&
                         setupFields.setupBridgeNode.value === startingBeaconNode &&
@@ -5454,6 +5635,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
                 if(!beaconRestartApproved) {
                     bridgeInstallInProgress = false;
                     setupOutput.textContent = 'Beacon runtime installed; activation deferred. Click Install Bridge when ready to restart Asterisk.';
+                    setBridgeSetupState('');
                     if(setupPreview) setupPreview.disabled = false;
                     if(setupInstall) setupInstall.disabled = false;
                     return null;
@@ -5473,6 +5655,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
 			if(mode === 'beacon' && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 			if(mode === 'zello') { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
+			setBridgeSetupState('success');
+			saveBridgeInstallResult(label, result.bridgeNode);
 			setupPlanDigest = '';
 			bridgeSettingsReloadRequired = true;
 			if(setupInstall) setupInstall.disabled = true;

@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -288,6 +289,101 @@ class ManagerTests(unittest.TestCase):
         self.clock.value += manager.STATUS_FRESH + 5        # stopped reporting
         self.assertEqual(self.light(), "unknown")
         self.assertEqual(manager.overview(self.env)["nodes"][1]["light"]["text"], "Not known yet")
+
+    def progress(self, hub_id="hub-b"):
+        view = manager.overview(self.env)
+        row = next(node for node in view["run"]["nodes"] if node["id"] == hub_id)["progress"]
+        joined = next(node for node in view["nodes"] if node["id"] == hub_id)["progress"]
+        if view["run"]["status"] in manager.ACTIVE:
+            self.assertEqual(joined, row)      # the node table and the rollout agree
+        return row, view["run"]["progress"]
+
+    def test_install_steps_are_asrs_own_updater_steps(self):
+        source = (Path(__file__).resolve().parents[2] / "src/lib/updateProgress.ts").read_text(encoding="utf-8")
+        rows = re.findall(r"\{ label: '([^']+)', states: \[([^\]]+)\] \}", source)
+        self.assertEqual(manager.INSTALL_STEPS,
+                         tuple((label, tuple(re.findall(r"'([^']+)'", states))) for label, states in rows))
+
+    def test_progress_per_node_and_overall_through_a_whole_rollout(self):
+        self.ready()
+        manager.start(self.env)
+        node, overall = self.progress()
+        self.assertEqual((node["percent"], node["step"], overall["percent"], overall["nodes"]), (0, 0, 0, 3))
+        manager.tick(self.env)
+        self.assertEqual(self.progress()[0]["label"], "Send the update")
+        self.answer("hub-b", "queued")
+        manager.tick(self.env)
+        seen = [(self.progress()[0]["label"], self.progress()[0]["percent"], self.progress()[1]["percent"])]
+        for state in ("downloading", "verifying", "staging", "backup", "installing", "health", "complete"):
+            self.observe(state)
+            node, overall = self.progress()
+            seen.append((node["label"], node["percent"], overall["percent"]))
+        self.assertEqual(seen, [
+            ("Get ready", 11, 3), ("Download", 22, 7), ("Check the download", 33, 11),
+            ("Prepare the install", 44, 14), ("Back up", 55, 18), ("Install", 66, 22), ("Test", 77, 25),
+            ("Check the node and its ASRPlus", 88, 29)])
+        self.assertEqual((node["step"], node["steps"], overall["currentNode"]), (9, 9, "hub-b"))
+        self.assertEqual(self.progress("hub-c")[0]["percent"], 0)
+        self.clock.value += manager.GRACE_DEFAULT
+        self.report("hub-b", "1.3.0")
+        manager.tick(self.env)
+        node, overall = self.progress()
+        self.assertEqual((node["percent"], overall["percent"], overall["finished"]), (100, 33, 1))
+        self.update_member("hub-c")
+        self.assertEqual(self.progress()[1]["percent"], 66)
+        manager.tick(self.env)       # master
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.assertLess(self.progress()[1]["percent"], 100)
+        self.clock.value += manager.GRACE_DEFAULT
+        manager.tick(self.env)
+        node, overall = self.progress("master")
+        self.assertEqual((node["percent"], overall["percent"], overall["finished"], overall["currentNode"]),
+                         (100, 100, 3, ""))
+
+    def test_progress_of_a_slow_node_stays_put_but_shows_it_is_alive(self):
+        self.start_install()
+        self.observe("installing")
+        first = self.progress()[0]
+        for _ in range(100):                                # about 17 minutes on one step
+            self.observe("installing")
+        node = self.progress()[0]
+        self.assertEqual((node["percent"], node["stepEpoch"]), (66, first["stepEpoch"]))
+        self.assertEqual(node["checkedEpoch"], self.clock.value)
+        self.assertFalse(node["stopped"])
+        self.observe("downloading")                         # an out-of-order answer never moves it back
+        self.assertEqual(self.progress()[0]["percent"], 66)
+
+    def test_progress_when_a_node_fails_is_retried_and_is_skipped(self):
+        self.start_install()
+        self.observe("installing")
+        self.observe("restoring")
+        node = self.progress()[0]
+        self.assertEqual((node["label"], node["percent"]), ("Putting the previous version back", 66))
+        self.observe("failed", restoration="succeeded", message="Health check failed")
+        node, overall = self.progress()
+        self.assertEqual((node["label"], node["percent"], node["stopped"]), ("Install", 66, True))
+        self.assertEqual((overall["percent"], overall["failed"], overall["finished"]), (22, 1, 0))
+        manager.control(self.env, "resume")
+        self.assertEqual(self.progress()[0]["percent"], 0)  # the retry starts over
+        manager.tick(self.env)
+        self.answer("hub-b", "failed", job="", message="Release check unavailable")
+        manager.tick(self.env)
+        manager.control(self.env, "skip")
+        overall = self.progress()[1]
+        self.assertEqual((overall["percent"], overall["skipped"], overall["finished"]), (33, 1, 0))
+        manager.control(self.env, "cancel")
+        self.assertEqual(self.progress()[1]["percent"], 0)  # cancelled nodes never count as done
+
+    def test_progress_of_a_rollout_begun_by_an_older_version(self):
+        self.start_install()
+        state = manager.load_state(self.env)
+        for key in ("step", "stepEpoch", "checkedEpoch", "restoring"):
+            state["run"]["nodes"][0].pop(key)
+        manager.save_state(self.env, state)
+        self.assertEqual(self.progress()[0]["label"], "Get ready")
+        self.observe("installing")
+        self.assertEqual(self.progress()[0]["label"], "Install")
 
     def test_light_updating_then_failed_during_a_rollout(self):
         self.ready()
@@ -659,6 +755,43 @@ class MemberTests(unittest.TestCase):
         allowed = {"batchId", "targetVersion", "targetSha256", "updateState", "jobId", "installedVersion",
                    "restoration", "manualInterventionRequired", "message", "ok"}
         self.assertLessEqual(set(result), allowed)
+
+
+class LookupWithInstalledUpdaterTests(unittest.TestCase):
+    """The lookup works with both ASR updater generations (8.9.7 has no final_only)."""
+
+    class _Error(Exception):
+        pass
+
+    def lookup(self, release_for_update, channel):
+        fake = type("Updater", (), {"UpdateError": self._Error, "release_for_update": staticmethod(release_for_update)})
+        original = manager._load_updater_module
+        manager._load_updater_module = lambda env: fake
+        try:
+            env = type("E", (), {"release_lookup": None})()
+            return manager.lookup_release(env, channel)
+        finally:
+            manager._load_updater_module = original
+
+    def test_old_updater_without_final_only(self):
+        calls = []
+
+        def old(installed):
+            calls.append(installed)
+            return {"version": "1.0.0-rc.1", "sha256": SHA}
+        self.assertEqual(self.lookup(old, "preview")["version"], "1.0.0-rc.1")
+        self.assertEqual(self.lookup(old, "final")["version"], "1.0.0-rc.1")   # check() holds previews back on final
+        self.assertEqual(calls, ["0.0.0", "0.0.0"])
+
+    def test_new_updater_gets_final_only(self):
+        seen = []
+
+        def new(installed, pinned=None, final_only=False):
+            seen.append(final_only)
+            return {"version": "1.0.0", "sha256": SHA}
+        self.lookup(new, "final")
+        self.lookup(new, "preview")
+        self.assertEqual(seen, [True, False])
 
 
 if __name__ == "__main__":

@@ -77,6 +77,7 @@ class Env:
         self.root = Path(root or os.environ.get("ASRPLUS_ROOT", "/"))
         self.clock = clock
         self.runner = runner or self._run
+        self._docker: Any = None
 
     @staticmethod
     def _run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -85,8 +86,43 @@ class Env:
     def path(self, relative: str) -> Path:
         return self.root / relative.lstrip("/")
 
+    @property
+    def docker(self) -> dict | None:
+        """On a Docker node: the container and host folders (see asrplus_capacity_docker); else None."""
+        if self._docker is None:
+            import asrplus_capacity_docker
+            self._docker = asrplus_capacity_docker.facts(self) or False
+        return self._docker or None
+
     def run(self, *command: str) -> subprocess.CompletedProcess:
+        info = self.docker
+        if info and "container" in info:
+            import asrplus_capacity_docker
+            return self.runner(asrplus_capacity_docker.wrap(info, list(command)))
         return self.runner(list(command))
+
+    def rpt_conf(self) -> Path:
+        """rpt.conf on the host (for a Docker node, the folder the container mounts)."""
+        info = self.docker
+        if info and "container" in info:
+            import asrplus_capacity_docker
+            return asrplus_capacity_docker.rpt_conf(self, info)
+        return self.path(RPT_CONF)
+
+    def module_path(self) -> Path:
+        """The file ASRPlus owns for the patched module (Docker: staged, then mounted over the stock one)."""
+        if self.docker:
+            import asrplus_capacity_docker
+            return self.path(asrplus_capacity_docker.STAGED_MODULE)
+        return self.path(MODULE)
+
+    def live_module_hash(self) -> str | None:
+        """The hash of the module Asterisk would load from this node's own file system."""
+        if self.docker:
+            result = self.run("sha256sum", "/" + MODULE)
+            word = result.stdout.split()[0] if result.returncode == 0 and result.stdout.split() else ""
+            return word if re.fullmatch(r"[0-9a-f]{64}", word) else None
+        return _sha256(self.path(MODULE))
 
 
 # ------------------------------------------------------------------ files
@@ -110,7 +146,7 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _atomic_bytes(path: Path, data: bytes, mode: int | None, group: str | None = None) -> None:
+def _atomic_bytes(path: Path, data: bytes, mode: int | None, group: str | int | None = None) -> None:
     """Write a file in one step. A fixed mode never gives anyone outside root and one named group access;
     mode None keeps the file's own owner and permissions (for edits to files other software owns)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -135,9 +171,12 @@ def _atomic_bytes(path: Path, data: bytes, mode: int | None, group: str | None =
         raise
 
 
-def _set_group(path: Any, group: str | None) -> None:
-    """Hand a file to one group, when running as root and the group exists."""
-    if group and os.geteuid() == 0:
+def _set_group(path: Any, group: str | int | None) -> None:
+    """Hand a file to one group (a name, or a number on a Docker node), when running as root."""
+    if group is not None and group != "" and os.geteuid() == 0:
+        if isinstance(group, int):
+            os.chown(path, -1, group)
+            return
         import grp
         try:
             os.chown(path, -1, grp.getgrnam(group).gr_gid)
@@ -231,6 +270,8 @@ def remove_rpt_conf_line(text: str) -> str:
 
 
 def diverted_by_us(env: Env) -> bool:
+    if env.docker:
+        return env.module_path().exists()
     result = env.run("dpkg-divert", "--listpackage", "/" + MODULE)
     return result.returncode == 0 and result.stdout.strip() == "asrplus"
 
@@ -242,6 +283,10 @@ def held_packages(env: Env) -> set[str]:
 
 def asterisk_started(env: Env) -> tuple[str, int, bool]:
     """(boot id, monotonic start in microseconds, running) for asterisk.service."""
+    if env.docker and "container" in env.docker:
+        import asrplus_capacity_docker
+        when, running = asrplus_capacity_docker.started(env, env.docker)
+        return "docker", when, running
     try:
         boot = env.path("proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
     except OSError:
@@ -257,6 +302,8 @@ def asterisk_started(env: Env) -> tuple[str, int, bool]:
 
 
 def monotonic_now(env: Env) -> tuple[str, int]:
+    if env.docker:
+        return "docker", int(env.clock() * 1_000_000)   # the container's start time is wall-clock too
     try:
         boot = env.path("proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
     except OSError:
@@ -266,6 +313,8 @@ def monotonic_now(env: Env) -> tuple[str, int]:
 
 def restart_needed(env: Env, state: dict) -> bool:
     """True while Asterisk still runs with what it had before the last change."""
+    if env.docker and state.get("phase") == "installed" and state.get("liveModule") not in (None, state.get("module")):
+        return True   # the container runs without our module (it was recreated without the override)
     changed = state.get("changed")
     if not isinstance(changed, dict):
         return False
@@ -289,6 +338,13 @@ def asterisk_uids(env: Env) -> list[int]:
     account = asterisk_uid(env)
     if account is not None:
         uids.add(account)
+    if env.docker:
+        # The account Asterisk actually runs as inside the container (root in the usual image).
+        result = env.run("cat", "/proc/1/status")
+        for line in result.stdout.splitlines():
+            if line.startswith("Uid:") and len(line.split()) > 1 and line.split()[1].isdigit():
+                uids.add(int(line.split()[1]))
+        return sorted(uids)
     result = env.run("systemctl", "show", "asterisk.service", "-p", "MainPID")
     pid = result.stdout.strip().partition("=")[2]
     if pid.isdigit() and pid != "0":
@@ -304,9 +360,16 @@ def asterisk_uids(env: Env) -> list[int]:
 def problems(env: Env) -> list[str]:
     """Why this node cannot take the capacity limit (empty: it can)."""
     found = []
+    if env.docker and "problem" in env.docker:
+        return [env.docker["problem"]]
     if architecture(env) != "amd64":
         found.append("The capacity limit needs a 64-bit PC (amd64) node for now.")
         return found
+    if env.docker:
+        import asrplus_capacity_docker as docker
+        found.extend(docker_problems(env, docker))
+        if found:
+            return found
     vendor = vendor_version(env)
     if not vendor:
         found.append("AllStarLink 3 (asl3-asterisk-modules) is not installed.")
@@ -317,18 +380,41 @@ def problems(env: Env) -> list[str]:
                      "A later ASRPlus release will add it.")
         return found
     try:
-        conf = env.path(RPT_CONF).read_text(encoding="utf-8")
+        conf = env.rpt_conf().read_text(encoding="utf-8")
     except OSError:
         found.append("rpt.conf could not be read.")
         conf = ""
     if rpt_conf_line(conf) == "foreign":
         found.append("This node already has its own capacity limit set up. It is left as it is.")
-    current = _sha256(env.path(MODULE))
+    current = env.live_module_hash()
     if not diverted_by_us(env) and current != module["stock"]:
         found.append("This node's app_rpt module is not the stock AllStarLink one "
                      "(it may already have its own capacity limit). It is left as it is.")
     if asterisk_uid(env) is None:
         found.append("The asterisk account was not found.")
+    return found
+
+
+def docker_problems(env: Env, docker: Any) -> list[str]:
+    """What stops the capacity limit on a Docker node before any file is touched."""
+    info = env.docker
+    found = []
+    inspected = docker.inspect(env, info)
+    if not inspected:
+        return ["The Asterisk container could not be inspected (is Docker reachable and the container present?)."]
+    if (inspected.get("State") or {}).get("Running") is not True:
+        found.append("The Asterisk container is not running.")
+    if docker.compose_of(inspected, env) is None:
+        found.append("The Asterisk container was not started by one Docker Compose file, so ASRPlus "
+                     "cannot add its capacity module safely. It is left as it is.")
+    if docker.mounts_foreign_module(inspected, env):
+        found.append("Something else already replaces this container's app_rpt module. It is left as it is.")
+    if env.run(info["docker"], "compose", "version").returncode != 0:
+        found.append("Docker Compose is not available on this machine.")
+    if not found:
+        group = env.run("id", "-g", "asterisk")
+        if group.returncode != 0 or not group.stdout.strip().isdigit():
+            found.append("The asterisk group was not found in the container.")
     return found
 
 
@@ -503,8 +589,24 @@ def _write_service_config(env: Env, want: dict) -> bool:
             return False
     except OSError:
         pass
-    _atomic_bytes(target, payload, 0o640, "asterisk")  # the admission service runs as asterisk
+    _atomic_bytes(target, payload, 0o640, container_gid(env) if env.docker else "asterisk")  # the service reads it as that group
     return True
+
+
+def container_gid(env: Env) -> int:
+    """The asterisk group number inside the Asterisk container (Docker nodes only)."""
+    result = env.run("id", "-g", "asterisk")
+    if result.returncode != 0 or not result.stdout.strip().isdigit():
+        raise CapacityError("The asterisk group was not found in the container.")
+    return int(result.stdout.strip())
+
+
+def _compose(env: Env) -> dict:
+    import asrplus_capacity_docker as docker
+    compose = docker.compose_of(docker.inspect(env, env.docker), env)
+    if compose is None:
+        raise CapacityError("The Asterisk container's Docker Compose project could not be found.")
+    return compose
 
 
 def _mark_changed(env: Env, state: dict) -> None:
@@ -522,6 +624,9 @@ def _install(env: Env, state: dict, want: dict) -> None:
     # 1. Settings and the admission service first: it must answer before
     #    app_rpt ever asks.
     _write_service_config(env, want)
+    if env.docker:
+        _install_docker(env, state, want, module, vendor)
+        return
     _systemctl(env, "enable", "--now", SERVICE)
     _systemctl(env, "enable", "--now", TIMER)
     # 2. The module, keeping the stock file under a diversion.
@@ -552,13 +657,45 @@ def _install(env: Env, state: dict, want: dict) -> None:
     _mark_changed(env, state)
 
 
+def _install_docker(env: Env, state: dict, want: dict, module: dict, vendor: str) -> None:
+    """Docker: stage the module and one compose override, add the rpt.conf line. The container is
+    recreated later, only when the operator asks (restart)."""
+    import asrplus_capacity_docker as docker
+    gid = container_gid(env)
+    try:
+        docker.prepare(env, env.docker, _compose(env), module, gid, asterisk_uid(env))
+        _systemctl(env, "enable", "--now", SERVICE)   # must answer before the module ever asks
+        _systemctl(env, "enable", "--now", TIMER)
+        _add_conf_line(env)
+    except (CapacityError, OSError):
+        # Nothing may stay half-installed: the container was never touched, so just unstage.
+        env.run("systemctl", "disable", "--now", SERVICE)
+        env.run("systemctl", "disable", "--now", TIMER)
+        env.path(CONFIG).unlink(missing_ok=True)
+        docker.unstage(env, everything=True)
+        raise
+    state.update(phase="installed", vendor=vendor, module=module["sha256"], message="", liveModule=env.live_module_hash())
+    _mark_changed(env, state)
+
+
+def _add_conf_line(env: Env) -> None:
+    conf_path = env.rpt_conf()
+    text = conf_path.read_text(encoding="utf-8")
+    updated = add_rpt_conf_line(text)
+    if updated != text:
+        backup = conf_path.with_name("rpt.conf.asrplus-capacity.bak")
+        if not backup.exists():
+            _atomic_bytes(backup, text.encode(), 0o640)
+        _atomic_bytes(conf_path, updated.encode(), None)
+
+
 def _begin_removal(env: Env, state: dict, want: dict) -> None:
     # Count only while Asterisk still runs the patched module.
     try:
         _write_service_config(env, want | {"enforce": 0})
     except CapacityError:
         pass
-    conf_path = env.path(RPT_CONF)
+    conf_path = env.rpt_conf()
     try:
         text = conf_path.read_text(encoding="utf-8")
         updated = remove_rpt_conf_line(text)
@@ -566,7 +703,10 @@ def _begin_removal(env: Env, state: dict, want: dict) -> None:
             _atomic_bytes(conf_path, updated.encode(), None)
     except OSError:
         pass
-    if diverted_by_us(env):
+    if env.docker:
+        import asrplus_capacity_docker as docker
+        docker.unstage(env, everything=False)   # the next container start is the stock one
+    elif diverted_by_us(env):
         env.path(MODULE).unlink(missing_ok=True)
         result = env.run("dpkg-divert", "--package", "asrplus", "--divert", "/" + DIVERTED,
                          "--rename", "--remove", "/" + MODULE)
@@ -577,6 +717,10 @@ def _begin_removal(env: Env, state: dict, want: dict) -> None:
 
 
 def _finish_removal(env: Env, state: dict) -> None:
+    if env.docker:
+        import asrplus_capacity_docker as docker
+        docker.unstage(env, everything=True)
+        state.pop("liveModule", None)
     env.run("systemctl", "disable", "--now", SERVICE)
     held = [name for name in state.get("held") or [] if name in HELD]
     if held:
@@ -588,8 +732,11 @@ def _finish_removal(env: Env, state: dict) -> None:
 
 def _clear_unfinished(env: Env, state: dict) -> None:
     """An install that stopped before the module went in leaves nothing running."""
-    if state.get("phase", "off") != "off" or diverted_by_us(env):
+    if state.get("phase", "off") != "off" or (diverted_by_us(env) and not env.docker):
         return
+    if env.docker:
+        import asrplus_capacity_docker as docker
+        docker.unstage(env, everything=True)
     if env.path(CONFIG).exists():
         env.run("systemctl", "disable", "--now", SERVICE)
         env.run("systemctl", "disable", "--now", TIMER)
@@ -627,6 +774,19 @@ def _apply_idle(env: Env, state: dict, want: dict) -> None:
             pass
 
 
+def _docker_checks(env: Env, state: dict, vendor: str) -> None:
+    """Docker: what the container really runs, and never keep an override for a different ASL3 release."""
+    import asrplus_capacity_docker as docker
+    if vendor and vendor != state.get("vendor"):
+        docker.unstage(env, everything=False)   # a rebuilt image: the next start must be stock
+        return
+    inspected = docker.inspect(env, env.docker)
+    state["liveModule"] = env.live_module_hash() if inspected else state.get("liveModule")
+    if inspected and not docker.mounted_by_us(inspected, env) and state.get("liveModule") != state.get("module"):
+        state["message"] = ("The Asterisk container was recreated without ASRPlus's capacity module. "
+                            "Restart it from ASRPlus to put the module back.")
+
+
 def apply(env: Env, want: dict) -> dict:
     """Bring this node to what it should run. Never restarts Asterisk."""
     state = load_state(env)
@@ -639,18 +799,23 @@ def apply(env: Env, want: dict) -> dict:
                 _write_service_config(env, want)
                 vendor = vendor_version(env)
                 shipped = shipped_module(env, vendor) if vendor == state.get("vendor") else None
+                owned = _sha256(env.module_path()) if env.docker else _sha256(env.path(MODULE))
                 if (shipped and shipped["sha256"] != state.get("module") and diverted_by_us(env)
-                        and _sha256(env.path(MODULE)) == state.get("module")):
+                        and owned == state.get("module")):
                     # A newer ASRPlus brought a rebuilt module: put it in place
                     # for the next Asterisk restart.
-                    _atomic_bytes(env.path(MODULE), shipped["path"].read_bytes(), 0o640, "asterisk")
+                    _atomic_bytes(env.module_path(), shipped["path"].read_bytes(), 0o640,
+                                  container_gid(env) if env.docker else "asterisk")
                     state["module"] = shipped["sha256"]
                     _mark_changed(env, state)
-                if vendor != state.get("vendor") or _sha256(env.path(MODULE)) != state.get("module"):
+                    owned = shipped["sha256"]
+                if vendor != state.get("vendor") or owned != state.get("module"):
                     state["message"] = ("AllStarLink or its app_rpt module changed since the capacity "
                                         "limit was installed. Turn it off and on again for this node.")
                 else:
                     state["message"] = ""
+                if env.docker:
+                    _docker_checks(env, state, vendor)
         elif phase == "installed":
             _begin_removal(env, state, want)
         elif phase == "off":
@@ -680,6 +845,17 @@ def _list_view(value: Any) -> dict:
             "problem": str(value.get("problem") or "")[:160]}
 
 
+def _restart_docker(env: Env, state: dict) -> None:
+    """Recreate the Asterisk container once: with our override when installed, stock when removing."""
+    import asrplus_capacity_docker as docker
+    keep = state.get("phase") == "installed" and env.path(docker.OVERRIDE).exists()
+    docker.recreate(env, env.docker, _compose(env), keep)
+    state["liveModule"] = env.live_module_hash()
+    state["message"] = ""
+    if state.get("phase") == "installed" and state["liveModule"] != state.get("module"):
+        state["message"] = "The container restarted but is not running ASRPlus's capacity module."
+
+
 def restart(env: Env) -> dict:
     """Restart Asterisk, only when a capacity change is waiting for it."""
     state = load_state(env)
@@ -689,11 +865,15 @@ def restart(env: Env) -> dict:
         result = env.run("systemctl", "is-active", "--quiet", SERVICE)
         if result.returncode != 0:
             return {"ok": False, "message": "The admission service is not running; Asterisk was not restarted."}
-    _systemctl(env, "restart", "asterisk.service")
+    if env.docker:
+        _restart_docker(env, state)
+    else:
+        _systemctl(env, "restart", "asterisk.service")
     state["restartNeeded"] = False
     state["restartedAt"] = int(env.clock())
     save_state(env, state)
-    return {"ok": True, "message": "Asterisk restarted.", "status": status(env)}
+    return {"ok": True, "message": "The Asterisk container was recreated." if env.docker else "Asterisk restarted.",
+            "status": status(env)}
 
 
 def status(env: Env) -> dict:
@@ -706,9 +886,12 @@ def status(env: Env) -> dict:
     view = {
         "phase": state.get("phase", "off") if state.get("phase") in {"off", "installed", "removing"} else "off",
         "restartNeeded": state.get("restartNeeded") is True,
+        "docker": bool(env.docker),
         "message": str(state.get("message") or "")[:300],
         "enforce": want.get("enforce") == 1, "limit": want.get("limit"),
         "recording": bool(state.get("recording")),
+        # A leftover "asrplus-capacity off" marker silently overrides the master; show it.
+        "localOff": env.path(LOCAL_OFF).exists(),
         "recordingProblem": str(state.get("recordingProblem") or "")[:200],
         "exemptList": _list_view(state.get("exemptList")),
         "live": None,

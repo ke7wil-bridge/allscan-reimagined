@@ -257,7 +257,14 @@ def serve(service: AdmissionService, socket_path: Path, group: str) -> None:
     try:
         sock.bind(str(socket_path))
         os.chmod(socket_path, 0o660 & 0o770)
-        os.chown(socket_path, -1, grp.getgrnam(group).gr_gid)
+        if group.isdigit():
+            # Docker: the container's asterisk group has no name on this host. The unit runs with
+            # that number as its own group (Group=), so the socket is born with it; nothing is
+            # chowned and a socket in any other group is refused.
+            if os.stat(socket_path).st_gid != int(group):
+                raise ValueError("the socket is not in the container's group; refusing to serve")
+        else:
+            os.chown(socket_path, -1, grp.getgrnam(group).gr_gid)
         sock.listen(256)
         service.write_status(force=True)
         notify_ready()

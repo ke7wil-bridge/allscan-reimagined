@@ -97,7 +97,14 @@ class Alerts(unittest.TestCase):
     def feed(self, age):
         path = self.root / alerts.MASTER_FEED
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"generated_epoch": self.now - age}))
+        path.write_text(json.dumps({"generatedEpoch": self.now - age}))
+
+    def test_stale_alert_reads_the_key_the_status_service_writes(self):
+        producer = (ROOT / "controller" / "asrplus-status").read_text()
+        self.assertIn('"generatedEpoch": now', producer)
+        self.feed(0)
+        active, _ = alerts.problems(self.env, alerts.load(self.env))
+        self.assertNotIn("stale:hub-a", active)
 
     def member(self, hub, age, connected=0, limit=10, refused=0, idle_at=None):
         self.members[hub] = (age, connected, limit, refused, idle_at)

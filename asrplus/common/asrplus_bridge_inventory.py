@@ -28,6 +28,35 @@ def _text(value: object, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+# Mirrors dmrCardTitle() in src/App.tsx so ASRPlus shows the same bridge titles as ASR.
+DMR_SHORT_NAMES = {"tgif": "DMR TGIF", "freedmr": "DMR FreeDMR", "dmrplus": "DMR+",
+                   "systemx": "DMR SystemX", "amcomm": "DMR AmComm", "vkdmr": "VKDMR",
+                   "custom": "DMR Custom"}
+
+
+def _first_word(text: str) -> str:
+    words = text.split("(")[0].split()
+    return words[0] if words else ""
+
+
+def asr_title(row: dict, mode: str, card_type: str) -> str:
+    """The card title ASR's dashboard shows: 'Net Bridge' for Net cards, else the configured
+    title, with DMR bridges shown by network (DMR TGIF, DMR FreeDMR, ...)."""
+    title = _text("Net Bridge" if card_type != "standard" else row.get("title") or f"{mode.upper()} Bridge", 80)
+    if card_type != "standard":
+        return title
+    network = str(row.get("dmrNetwork") or "").strip().lower() if mode == "dmr" else ""
+    label = _text(row.get("dmrNetworkLabel"), 40)
+    if not network:
+        plain = re.sub(r"\s+Bridge$", "", title, flags=re.I).strip()
+        return plain if plain and plain != title.strip() and not re.fullmatch(r"Net", plain, re.I) else title
+    if network == "custom":
+        word = _first_word(title)
+        if word and not re.fullmatch(r"(dmr|custom|bridge|tgif)", word, re.I):
+            return f"DMR {word}"[:16]
+    return DMR_SHORT_NAMES.get(network) or f"DMR {_first_word(label or network)}"[:16]
+
+
 def _mode(row: dict) -> str:
     mode = str(row.get("mode", "")).lower()
     if mode in MODES:
@@ -95,14 +124,17 @@ def _clients(document: dict, row: dict, mode: str) -> list[dict]:
 
 def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
             ysf_root: Path = YSF_RUNTIME,
-            kick_supported: Callable[[dict], bool] = asrplus_bridge_control.kick_supported) -> dict:
-    config, clients = _json(config_path), _json(clients_path)
+            kick_supported: Callable[[dict], bool] = asrplus_bridge_control.kick_supported,
+            clients: dict | None = None) -> dict:
+    """``clients`` is the already-read connected-clients document (Docker nodes)."""
+    config = _json(config_path)
+    clients = clients if isinstance(clients, dict) else _json(clients_path)
     active = str(config.get("netBridgeMode", "")).lower()
     if active not in MODES - {"zello", "dstar"}:
         active = ""
+    active_net = asrplus_bridge_control.active_key(config) if active else ""
     cards = []
     source = config.get("bridges")
-    network = str(config.get("netBridgeDmrNetwork") or "tgif").lower()
     dmr_nets = sum(isinstance(row, dict) and row.get("cardType") == "dmr_net"
                    for row in (source if isinstance(source, list) else []))
     for row in source if isinstance(source, list) else []:
@@ -116,19 +148,22 @@ def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
         if node and not re.fullmatch(r"[0-9]{3,10}", node):
             node = ""
         net = card_type != "standard"
+        key = asrplus_bridge_control.net_key(row) if net else ""
+        label = _text(row.get("dmrNetworkLabel"), 40) if card_type == "dmr_net" else ""
         permitted = str(row.get("bridgePermission", "")) in {"self_owned", "approved"}
         cards.append({"id": bridge_id, "mode": mode, "node": node,
-                      "title": _text(row.get("title") or f"{mode.upper()} Bridge", 80),
-                      "cardType": card_type, "selected": net and active == mode and (
-                          card_type != "dmr_net" or dmr_nets == 1
-                          or str(row.get("dmrNetwork") or "tgif").lower() == network),
+                      "title": asr_title(row, mode, card_type),
+                      "cardType": card_type, "netKey": key, "netLabel": (f"DMR \u2013 {label or _first_word(key[4:]) or key[4:]}"
+                                   if card_type == "dmr_net" else mode.upper()) if net else "",
+                      "selected": net and active == mode and (
+                          card_type != "dmr_net" or dmr_nets == 1 or key == active_net),
                       "linkControl": net and row.get("allowTune") is True and permitted,
                       "kickControl": kick_supported(row),
                       "destinations": _destinations(row, mode, ysf_root) if net else [],
                       "clients": _clients(clients, row, mode)})
         if len(cards) == 32:
             break
-    return {"activeMode": active, "cards": cards}
+    return {"activeMode": active, "activeKey": active_net, "cards": cards}
 
 
 def sanitize(value: object) -> dict:
@@ -136,6 +171,8 @@ def sanitize(value: object) -> dict:
     if not isinstance(value, dict):
         return {"activeMode": "", "cards": []}
     active = value.get("activeMode") if value.get("activeMode") in MODES - {"zello", "dstar"} else ""
+    active_key = value.get("activeKey") if isinstance(value.get("activeKey"), str) and (
+        asrplus_bridge_control.valid_net_key(value["activeKey"])) else ""
     cards = []
     source = value.get("cards")
     for row in source[:32] if isinstance(source, list) else []:
@@ -175,12 +212,15 @@ def sanitize(value: object) -> dict:
                     and int(client_id) > 0):
                 client["clientId"] = client_id
             client_rows.append(client)
+        net_key = row.get("netKey") if isinstance(row.get("netKey"), str) and (
+            asrplus_bridge_control.valid_net_key(row["netKey"])) else ""
         cards.append({"id": bridge_id, "mode": mode, "node": node,
                       "title": _text(row.get("title"), 80), "cardType": card_type,
+                      "netKey": net_key, "netLabel": _text(row.get("netLabel"), 40) if net_key else "",
                       "selected": row.get("selected") is True, "linkControl": row.get("linkControl") is True,
                       "kickControl": row.get("kickControl") is True,
                       "destinations": destinations, "clients": client_rows})
-    return {"activeMode": active, "cards": cards}
+    return {"activeMode": active, "activeKey": active_key, "cards": cards}
 
 
 __all__ = ["collect", "sanitize"]

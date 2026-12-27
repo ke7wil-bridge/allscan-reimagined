@@ -65,6 +65,39 @@ class Backend:
         return self.state == "installing"
 
 
+class RollbackBackend(Backend):
+    """Queued user rollback; failure fields as the updater writes them."""
+    def __init__(self):
+        super().__init__()
+        self.failure = None
+        self.proof = True
+
+    def read_status(self, job):
+        data = {"state": self.state, "jobId": job, "rollback": {"sourceJob": JOB}}
+        if self.state == "failed":
+            data.update(self.failure)
+        return data
+
+    def run_rollback(self, job):
+        self.runs += 1
+        if self.failure is None:
+            self.state = "complete"
+            return 0
+        self.state = "failed"
+        return 1
+
+    def public_rollback_evidence(self, job):
+        return {"ok": self.valid, "jobId": job, "healthVerified": True, "echoLinkVerified": True}
+
+    def public_failure_evidence(self, job):
+        if not self.proof:
+            raise RuntimeError("producer not healthy")
+        return {"ok": True, "jobId": job, "healthVerified": True}
+
+    def active_jobs(self):
+        return False
+
+
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -624,6 +657,49 @@ class AdapterTests(unittest.TestCase):
         a.run_verified_backup(self.c, "after-recovery",
                               lambda: {"ok": True, "status": "verified", "snapshot_id": SNAP},
                               lambda ref, result: SNAP)
+
+    def test_public_rollback_proof_and_no_replay(self):
+        backend = RollbackBackend()
+        self.assertEqual(a.run_public_virtual_rollback(self.c, backend, JOB), 0)
+        self.assertEqual(self.c.receipt(a.request_id("install", JOB))["state"], "succeeded")
+        self.assertEqual(self.c.status()["state"], "ready")
+        with self.assertRaises(core.Blocked):
+            a.run_public_virtual_rollback(self.c, backend, JOB)
+        self.assertEqual(backend.runs, 1)
+
+    def test_refused_or_self_recovered_job_clears_only_on_fresh_proof(self):
+        for failure in ({"manualInterventionRequired": False, "restoration": "not_needed"},
+                        {"manualInterventionRequired": False, "restoration": "succeeded"}):
+            with self.subTest(failure=failure):
+                t = tempfile.TemporaryDirectory()
+                self.addCleanup(t.cleanup)
+                c = core.Coordinator(Path(t.name) / "state")
+                c.initialize()
+                backend = RollbackBackend()
+                backend.failure = failure
+                self.assertEqual(a.run_public_virtual_rollback(c, backend, JOB), 1)
+                self.assertEqual(c.status()["state"], "recovery_required")
+                handlers = {"install": lambda job: a.recover_public_virtual_update(backend, job)}
+                backend.proof = False
+                with self.assertRaises(core.Blocked):
+                    c.recover_verified(handlers)
+                self.assertEqual(c.status()["state"], "recovery_required")
+                backend.proof = True
+                self.assertEqual(c.recover_verified(handlers), "recovered")
+                self.assertEqual(c.status()["state"], "ready")
+                self.assertEqual((backend.runs, backend.recoveries), (1, 0))
+
+    def test_failed_job_needing_attention_is_never_cleared_by_failure_proof(self):
+        backend = RollbackBackend()
+        backend.failure = {"manualInterventionRequired": True, "restoration": "failed"}
+        backend.public_failure_evidence = self.fail
+        backend.requires_recovery = lambda status: True
+        backend.recovery_job = "other"
+        self.assertEqual(a.run_public_virtual_rollback(self.c, backend, JOB), 1)
+        handlers = {"install": lambda job: a.recover_public_virtual_update(backend, job)}
+        with self.assertRaises(core.Blocked):
+            self.c.recover_verified(handlers)
+        self.assertEqual(self.c.status()["state"], "recovery_required")
 
     def test_invalid_backup_proof_blocks_and_preserves_reference(self):
         with self.assertRaises(RuntimeError):

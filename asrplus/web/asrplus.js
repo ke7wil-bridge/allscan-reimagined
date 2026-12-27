@@ -501,12 +501,15 @@
     }
     commandHistory.scrollTop = commandHistory.scrollHeight
   }
+  // ASR Assist follows what happens to the commands it sent.
+  const commandWatchers = new Set()
   function recordCommandMessage(hub, message) {
     if(!canModify||!hub)return
     const key=commandMessageKey(hub)
     const messages=commandMessages(hub)
     messages.push({time:Date.now(),message:String(message).slice(0,400)})
     commandLogs.set(key,messages.slice(-30))
+    for(const watcher of commandWatchers)watcher(hub,String(message))
     if(commandMessageKey(selectedCommandHub())===key)updateCommandMessages()
   }
   function linkTargetKey(hub,node) { return commandMessageKey(hub)+':'+String(node) }
@@ -607,10 +610,28 @@
     try { await control(hub,isMode ? 'connect' : action,node,action !== 'disconnect' && commandPerm.checked,isMode ? action : '') }
     finally {commandPending=false;updateCommandControls()}
   })
+  // ASR Assist panel (assist.js): typed or spoken node commands run through control() above.
+  if (typeof window.asrplusAssistInit === 'function') window.asrplusAssistInit({ hubs: () => currentHubs, talkers: () => (cachedStatus?.talkers) || [], selectedHub: selectedCommandHub, hubAllows, commandAvailable, linkBusy, control, bridgeControl, bansCall, schedCall, watch: fn => commandWatchers.add(fn) })
   // A web transceiver / IaxRpt client row carries a callsign, not a node.
   const isCallsignClientNode = node => /^[A-Za-z0-9]{1,3}[0-9][A-Za-z0-9]{1,7}$/.test(String(node)) && /[A-Za-z]/.test(String(node))
   const isCallsignClient = connection => isCallsignClientNode(connection?.node) &&
     (String(connection?.label || '') === 'IaxRpt / Web Transceiver client' || String(connection?.mode || '') === 'IAX')
+  // Same request the Bans page sends (administrators only; the bans helper decides and checks everything again).
+  async function bansCall(body) {
+    const response = await fetch('bans/api.php', { method: 'POST', cache: 'no-store', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' }, body: JSON.stringify(body) })
+    const data = await response.json().catch(() => ({ ok: false, error: 'The server gave no answer.' }))
+    if (!data.ok) throw new Error(data.error || 'Request failed.')
+    return data
+  }
+  // Same requests the Schedules page sends: GET for the list, POST for one fixed operation.
+  async function schedCall(body) {
+    const init = body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' }, body: JSON.stringify(body) } : {}
+    const response = await fetch('schedules/api.php', { cache: 'no-store', credentials: 'same-origin', ...init })
+    const data = await response.json().catch(() => ({ ok: false, error: 'The server gave no answer.' }))
+    if (!data.ok) throw new Error(data.error || 'Request failed.')
+    return data
+  }
   async function control(hub, action, node, permanent = false, linkMode = '') {
     // Resolve the latest hub state instead of trusting a captured table snapshot.
     hub = currentHubs.find(h => h.id === hub.id)
@@ -698,7 +719,7 @@
     if (!card) return false
     if (request.operation === 'connect') return request.matches.includes(String(card.destination || '').toLowerCase())
     if (request.operation === 'disconnect') return !card.destination || card.status === 'offline'
-    if (request.operation === 'mode') return card.activeMode === request.value
+    if (request.operation === 'mode') return (card.activeKey || card.activeMode) === request.value
     if (request.operation === 'kick') return !(card.clients || []).some(client => client.identity === request.value)
     return false
   }
@@ -933,10 +954,10 @@
         head.append(element('strong','',card.title),element('span','bridge-card-state',card.bridgeState||card.status||'Unknown'))
         box.append(head,element('div','bridge-card-destination',card.destination||'Disconnected'))
         const key=bridgeTargetKey(hub,card.id),busy=bridgeRequests.has(key)||bridgeObservations.has(key)
-        const netModes=(hub.bridgeCards||[]).filter(item=>item.cardType!=='standard').map(item=>item.mode)
+        const netModes=(hub.bridgeCards||[]).filter(item=>item.cardType!=='standard').map(item=>({key:item.netKey||item.mode,label:item.netLabel||item.mode.toUpperCase()}))
         if(card.cardType!=='standard'&&card.linkControl&&hubAllows(hub,'bridgeControl')) {
           const controls=element('div','bridge-card-controls')
-          if(netModes.length>1){const mode=element('select');mode.setAttribute('aria-label',`${card.title} mode`);for(const name of netModes){const option=element('option','',name.toUpperCase());option.value=name;mode.append(option)}mode.value=card.activeMode;mode.disabled=busy||!commandAvailable(hub);mode.addEventListener('change',()=>void bridgeControl(hub,card,'mode',mode.value));controls.append(mode)}
+          if(netModes.length>1){const mode=element('select');mode.setAttribute('aria-label',`${card.title} mode`);for(const item of netModes){const option=element('option','',item.label);option.value=item.key;mode.append(option)}mode.value=card.activeKey||card.activeMode;mode.disabled=busy||!commandAvailable(hub);mode.addEventListener('change',()=>void bridgeControl(hub,card,'mode',mode.value));controls.append(mode)}
           const destination=card.destinations?.length?element('select'):element('input')
           destination.setAttribute('aria-label',`${card.title} destination`)
           if(destination.tagName==='SELECT'){destination.append(element('option','','Destination'));destination.options[0].value='';for(const item of card.destinations){const option=element('option','',item.label);option.value=item.value;destination.append(option)}}else{destination.maxLength=80;destination.value=card.destination||''}

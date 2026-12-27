@@ -392,6 +392,27 @@ host crash and verified terminal failure recovery still need explicit
 installed recovery qualification. No owner confirmation or release
 signature check is removed; no live worker or service was changed.
 
+### Coordinated job failures and short contention (PR 831 look-alike)
+
+A coordinated update or rollback that refuses before changing anything
+(radio busy, producer changed or disarmed) or whose own recovery already put
+the current version back is cleared from the coordinator only by fresh
+read-only proof (`public_failure_evidence`: healthy current container,
+reviewed producer files, markers, boot link, interlock, consumer pair, and a
+running producer with a feed no older than 5 s). Without that proof the
+admission stays for administrator review, as before. A queued job whose worker
+never got admission has no coordinator record; recovery marks it not started
+only after the bound legacy check proves its unit is not running.
+
+The 15-second routine repair holds the coordinator lock for a moment. Queue
+and rollback requests wait up to 5 s while the state is only `busy`, and the
+worker retries admission for up to 10 s while its job is still queued with no
+transaction; pending recovery or blocked records still refuse at once. Proofs
+sample the producer feed up to ten times, one second apart; the 5 s freshness
+limit is unchanged. The update completion proof treats a preserved file
+(for example `favorites-user.json`) that is absent both in the backup and
+live as preserved; one that appears or disappears is still refused.
+
 ### Periodic container recovery exclusion candidate
 
 The existing 15-second container bridge recovery timer is preserved. Its

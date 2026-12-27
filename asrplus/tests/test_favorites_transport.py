@@ -109,6 +109,21 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.deliver()["status"], "off")
         self.assertEqual(self.a.read(), self.b.read())
 
+    def test_old_manager_member_gets_plain_error_and_apply_does_not_crash(self):
+        old = {k: v for k, v in MANAGER.items() if k != "open_lock"}
+        self.assertTrue(master.toggle(self.env, True, manager=MANAGER)["on"])
+        self.report()
+        self.assertEqual(self.deliver()["status"], "observing")
+        active = self.active()
+        obs = wire.observation(CFG, active, INTEGRITY, root=self.remote, manager=old)
+        reported = {k: active[k] for k in ("revision", "hash", "source")}
+        record = wire.verify_observation(obs, "hub-b", "1998", INTEGRITY, reported, int(time.time()))
+        self.assertIn("too old", record["error"])
+        self.assertIn("Update ASR", record["error"])
+        self.assertNotIn("open_lock", record["error"])
+        with self.assertRaises(fav.FavoritesError):
+            storage.Storage(self.remote, "1998", old)
+
     def test_initial_difference_tampered_status_and_stale_decision(self):
         self.edit(self.b, "Member")
         self.enable()

@@ -495,6 +495,13 @@ def main():
         parser.error("Run this local settings backup utility as root.")
     try:
         # Status and off must remain available even when encryption support fails.
+        if args.command == "verify":
+            # The timer runs this after every backup check; with backups off there is nothing to
+            # check, so stay quiet instead of failing on missing encryption support.
+            quiet = Backup(Path("/"), STATE, STATUS, None, owner=0)
+            quiet.setup()
+            if not quiet.settings()["enabled"]:
+                return 0
         crypto = load_asr_crypto() if args.command in ("enable", "preview", "verify", "restore") else None
         manager = Backup(Path("/"), STATE, STATUS, crypto, owner=0)
         if args.command == "run":

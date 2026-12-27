@@ -613,6 +613,7 @@ rollback_on_error() {
       "scripts/asr-rollback.py:/usr/local/sbin/allscan-reimagined-rollback" \
       "scripts/asr-updater.py:/usr/local/sbin/allscan-reimagined-updater" \
       "scripts/asr-asterisk-read.sh:/usr/local/sbin/allscan-reimagined-asterisk-read" \
+      "scripts/asr-reboot-helper.sh:/usr/local/sbin/allscan-reimagined-reboot" \
       "scripts/asr_bridge_status.py:/usr/local/sbin/allscan-reimagined-standard-bridge-status" \
       "scripts/asr-bridge-control.py:/usr/local/sbin/allscan-reimagined-bridge-control" \
       "scripts/asr-managed-dmr-net-control.py:/usr/local/sbin/allscan-reimagined-managed-dmr-net-control" \
@@ -1416,8 +1417,9 @@ else
     --stock-favorites "$STOCK_ALLSCAN_DIR/favorites.ini" \
     --migration-dir /var/lib/allscan-reimagined/migrations
 fi
+# Keep this step labelled "installing": "restoring" makes the browser show "Install failed, undoing the update" while the update is still succeeding.
 if [ "$BROWSER_UPDATE" -eq 1 ]; then
-  /usr/local/sbin/allscan-reimagined-updater internal-progress "$ASR_UPDATE_JOB_ID" restoring >/dev/null
+  /usr/local/sbin/allscan-reimagined-updater internal-progress "$ASR_UPDATE_JOB_ID" installing >/dev/null
 fi
 ASR_INSTALL_LOCK_HELD=1 STOCK_ALLSCAN_DIR="$STOCK_ALLSCAN_DIR" ASR_WEB_DIR="$ASR_WEB_DIR" \
   "$RELEASE_DIR/scripts/asr-reapply.sh"
@@ -1782,6 +1784,10 @@ validate_command "restricted Asterisk reader shell syntax" \
   sh -n /usr/local/sbin/allscan-reimagined-asterisk-read
 validate_command "restricted Asterisk reader self-test" \
   /usr/local/sbin/allscan-reimagined-asterisk-read --self-test >/dev/null
+validate_command "reboot helper shell syntax" \
+  sh -n /usr/local/sbin/allscan-reimagined-reboot
+validate_command "reboot helper self-test" \
+  /usr/local/sbin/allscan-reimagined-reboot --self-test >/dev/null
 echo "  Enabling the daily release-notification timer..."
 validate_command "enable/start release-check timer" \
   systemctl enable --now allscan-reimagined-release-check.timer >/dev/null

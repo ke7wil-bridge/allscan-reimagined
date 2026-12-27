@@ -120,6 +120,15 @@ class EndpointTests(unittest.TestCase):
         code, response = self.call("hub-b", f"asrplus-ack {command['id']}", ack)
         self.assertEqual(response, {"ok": True, "duplicate": True})
 
+    def test_update_facts_keep_a_current_self_update_result(self):
+        """A node whose ASRPlus is already current must say so; the master's Update Manager counts it."""
+        for result in ("updated", "current", "restored", "failed"):
+            facts = self.endpoint.update_facts({"asr_version": "1.0.0-rc.1", "asrplus_self_update": {
+                "result": result, "from": "0.4.0", "to": "0.4.0"}})
+            self.assertEqual(facts["asrplus_self_update"]["result"], result)
+        facts = self.endpoint.update_facts({"asrplus_self_update": {"result": "bogus"}})
+        self.assertNotIn("asrplus_self_update", facts)
+
     def test_command_for_other_member_is_archived(self):
         self.enqueue("hub-b", "1997")  # wrong node for hub-b
         code, response = self.call("hub-b", "asrplus-poll")

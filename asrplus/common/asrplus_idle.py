@@ -772,7 +772,7 @@ def _turn_off(env: capacity.Env) -> None:
 
 def _remove_lines(env: capacity.Env) -> None:
     """Take the archive lines out again; app_rpt stops logging at its next restart."""
-    path = env.path(capacity.RPT_CONF)
+    path = env.rpt_conf()
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -802,7 +802,7 @@ def apply(env: capacity.Env, state: dict, want: dict) -> None:
         info["problem"] = "This node's number is not known yet."
         _turn_off(env)
         return
-    path = env.path(capacity.RPT_CONF)
+    path = env.rpt_conf()
     text = path.read_text(encoding="utf-8")
     found = archive_info(text, node)
     if found["dir"] is None and not found["problem"]:

@@ -30,7 +30,12 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   `controller/asrplus-update-manager`, the dashboard's Updates page and
   `asrplus update ...`): off by default, master only. Each node shows a status light
   (up to date / update available / updating / update failed / not known yet) built
-  from data the manager already holds, with no extra remote calls. The operator picks which
+  from data the manager already holds, with no extra remote calls. During a rollout the
+  overview also gives each node's `progress` (`step` of `steps`, `label`, `percent`,
+  `stopped`, and while it is updating `stepEpoch`/`checkedEpoch`) and the whole
+  rollout's `run.progress` (`percent`, `nodes`, `finished`, `skipped`, `failed`,
+  `currentNode`). Percent counts finished steps only: sending the update, ASR's own
+  updater steps, then the check afterwards. The operator picks which
   nodes take part and their order (master first by default, then the members; the operator can reorder); each member's
   signed `fleetUpdates` setting follows that list and the member enforces it.
   A check is one signed release lookup for the whole network (no package
@@ -65,6 +70,9 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   only). Each node keeps its own list aside (root-only file) the first time and
   puts it back when sharing is turned off. A node that never had sharing on is
   never touched. Edits made in ASR on a node stay until the master next saves.
+- ASR Assist for the whole network: a dashboard panel for plain typed or spoken
+  commands on any node, and one page that can set each node's own ASR Assist.
+  See "ASR Assist panel" below.
 - Schedule control (`common/asrplus_schedules.py`, `setup/asrplus-schedules`,
   `asrplus-schedules-apply.service`, the dashboard's Schedules page): optional,
   off by default, master only. While on, the master can pause and resume the
@@ -199,6 +207,43 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   and that running services stay up, and puts the backup back if not. The
   result is in `/var/lib/asrplus/self-update.json`; the dashboard shows each
   node's ASRPlus version and marks a node still waiting for its update.
+- Docker members (`common/asrplus_runtime.py`, test stage): `install.sh --docker`
+  on the Docker host of an ASR Docker node (ASR's root-owned container profile
+  required; never auto-picked) installs host-only and writes
+  `/etc/asrplus/runtime.json`. The agent then reaches the containers only
+  through fixed tables: allowlisted `asterisk -rx` in the Asterisk container,
+  read-only `cat` of fixed ASR files and ASR's own helpers (as `www-data`, like
+  ASR's page) in the web container, and fleet updates queued with ASR's host
+  container updater. No page or sudo rule in the web container; no container
+  gets the Docker socket. After a successful ASR update the container updater
+  also runs the release's `install.sh --upgrade` on the host (a transient
+  systemd unit, outside the updater's read-only sandbox), so ASRPlus moves with
+  ASR and the master's Update Manager can confirm the node; an ASRPlus problem
+  never undoes ASR. `--upgrade` also writes the Docker service drop-ins if an
+  older install lacks them. Docker masters, the page, EchoLink
+  logging, backups and bridge controls refuse plainly or are not wired yet.
+- Capacity limit, idle disconnect and exemptions on a Docker member
+  (`common/asrplus_capacity_docker.py`): `asrplus-capacityd` runs on the Docker
+  host as it does natively. ASRPlus never edits the operator's image or compose
+  file. It stages the shipped patched `app_rpt.so` (it must match the
+  container's exact ASL3 release and stock hash) under
+  `/var/lib/asrplus-capacity-docker/` and writes ONE ASRPlus-owned compose override
+  there that mounts the module read-only over the stock one, plus the service's
+  socket folder and the idle activity-log folder. `rpt.conf` (the container's
+  bind-mounted settings folder, from ASR's profile) gets the one marked
+  `capacity_socket` line. The container is recreated once, from the master's
+  "Restart now" button (calls on that node drop for about a minute; the limit
+  starts as soon as it is back), and once more when the limit is turned off
+  (override and line removed, so the stock module in the image runs again).
+  The service unit runs as a fixed system account `asrplus-capacity` (a dynamic user can
+  come out owned by nobody on a runtime folder) with the container's asterisk group number as
+  its own group, so its socket is born in that group (mode 0660, never chowned, never world-connectable); the
+  service also answers only the allowed container accounts (SO_PEERCRED).
+  Refused (nothing changed): another module mount, no single Compose project, no
+  Compose plugin, no shipped module for the release. A rebuilt image drops the
+  override; a container recreated by hand without it is reported with a restart
+  prompt. Idle and exemptions reuse the same service; their Asterisk commands go
+  through `docker exec`. Tests: `tests/test_capacity_docker.py`.
 - Adopting an existing ASRPlus (`common/asrplus_adopt.py`): for a network
   that already runs its own ASRPlus pieces. `install.sh --side-by-side`
   installs the files and a second page at `/asr/asrplus-next/` and replaces
@@ -206,7 +251,7 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   or leave alone; `adopt apply` imports the node list and keeps the existing
   command keys where they are, snapshots everything left alone and backs up
   whatever it changes in `/var/lib/asrplus-adopt`; `adopt verify` proves
-  nothing left alone has changed; `adopt rollback --yes` restores it all.
+  nothing left alone has changed; `adopt rollback --yes` restores it all. A failed or unverified `adopt apply` undoes itself automatically.
   Features the package cannot run yet are described in an operator profile
   (`--profile`) and are always left alone, so no feature stops on the switch.
   Because pieces left alone are not this package's, an adopted node does not
@@ -316,3 +361,61 @@ advertises the corresponding master controls and accepts signed bridge
 commands. Local bridge operation and ordinary AllStar linking are unaffected.
 Network-wide ban sharing remains a separate, default-off setting. Existing
 explicitly authorized member configurations remain authorized.
+
+## ASR Assist panel
+The dashboard has an "ASR Assist" panel under the Command Center. It
+understands plain commands, typed or spoken, for every node of the network.
+
+- `web/assist-network.js`: pure functions. Works out which node a phrase means,
+  which node does the connecting, and the steps to take. Touches neither the
+  page nor the network.
+- `web/assist.js`: the panel. Runs those steps only through the dashboard's own
+  `control()`, `bridgeControl()`, Bans and Schedules paths, so each node's
+  off-by-default switches, the signed helpers and the live-status checks all
+  still apply. It never talks to the network itself. No confirm taps.
+- `web/assist.css` and the one mount point `#asr-assist-place` in `index.php`:
+  the panel moves by moving that one line.
+
+What it understands:
+
+- Links: "connect 54321 using NODE", "connect 12345 to 54321 using NODE" (NODE
+  holds both links), "connect NODE to 54321", "disconnect 54321 from NODE",
+  "monitor" and "local monitor". NODE is a node's name or number. With no node
+  said, the one picked in the Command Center is used; with none picked it asks.
+  A node outside the network is never used to connect.
+- More than one node: "connect all nodes to 54321", "disconnect 54321 from all
+  nodes", "connect all nodes together". Off by default (ASR Assist page). A node
+  that already reaches the target is left alone, so links do not loop. There is
+  no "disconnect everything".
+- Bridges, only where the node allows bridge controls: "kick W1AW" (add "from
+  DMR" when needed), "net mode YSF", "net connect to 12345", "net disconnect";
+  add "on NODE". Net Bridge connect and mode are refused for all nodes at once,
+  because the same digital talkgroup on several linked nodes makes a loop.
+- Bans and schedules, through those pages' own requests and switches: "ban W1AW
+  for 1 hour", "unban W1AW", "list schedules", "pause schedule NAME for 1 hour",
+  "disable timer NAME".
+- Questions, answered from the live page: "who is connected", "who is talking",
+  "where is W1AW", "network status", "help".
+
+"Queued" is not success: the panel says a node is connected only after the node
+confirmed it. Spoken digits work and node numbers are read digit by digit.
+Microphone and read-aloud are in Preferences, per browser, shared with ASR.
+
+### ASR Assist settings
+Rules > ASR Assist (`web/assist/`, `setup/asrplus-assist`,
+`common/asrplus_assist.py`, `common/asrplus_assist_format.py`), master only:
+
+- On the ASRPlus dashboard: show the panel, and which kinds of command it may
+  run. On by default except commands for more than one node. Saved in
+  `/var/lib/asrplus/assist/panel.json`; a damaged file turns everything off.
+- On the nodes: off by default. Sends one set of settings for each node's own
+  ASR Assist (on/off, where answers come from, model, what the model may see) to
+  the ticked nodes as the signed `assistSettings` policy setting. Each node
+  checks it again, keeps its own settings aside in a root-only file, and gets
+  them back when it is unticked or the feature is turned off.
+- The cloud API key is never read, sent or changed; it is entered in ASR on each
+  node. A member with an older ASRPlus is never sent the setting and shows
+  "Needs a newer ASRPlus".
+
+`sudo asrplus-assist show` prints the state and `sudo asrplus-assist off` gives
+every node its own settings back.

@@ -41,6 +41,15 @@ if (pkg.version === '1.0.0-beta.8.8.1') {
   }
   assert.deepEqual(parseReleaseUpgradeNotes(markdown), parseReleaseUpgradeNotes(read('../release-notes/v1.0.0-beta.8.8.1.md')))
   assert.equal(realChanges.length, 32)
+} else if (pkg.version === '1.0.0-rc.1.1') {
+  // Owner ruling 2026-12-27: list only this release's changes, never RC.1's again.
+  const rc1 = read('../release-notes/v1.0.0-rc.1.md')
+  const earlier = [...parseReleaseChanges(rc1), ...parseReleaseUpgradeNotes(rc1)].map(item => item.replace(/ \(RC\.1\)/, ''))
+  assert.ok(realChanges.length > 0 && realChanges.every(item => item.includes(' (RC.1.1) — ')), 'Every change must be new in RC.1.1')
+  for (const item of [...realChanges, ...parseReleaseUpgradeNotes(markdown)]) {
+    if (/^(Back up your configuration|This release has not been tested on Raspberry Pi 3B)/.test(item)) continue
+    assert.ok(!earlier.includes(item.replace(' (RC.1.1)', '')), 'Repeated from RC.1: ' + item)
+  }
 } else {
   assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
 }

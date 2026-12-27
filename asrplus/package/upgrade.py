@@ -35,7 +35,7 @@ ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
 SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"
 TOOLS = ["asrplus", "asrplus-agent", "asrplus-bridge-broker", "asrplus-control", "asrplus-remote-endpoint",
          "asrplus-status", "asrplus-report-recorder", "asrplus-update-manager",
-         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast", "asrplus-dtmf", "asrplus-backups", "asrplus-favorites", "asrplus-schedules"]
+         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast", "asrplus-dtmf", "asrplus-assist", "asrplus-backups", "asrplus-favorites", "asrplus-schedules"]
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path", "asrplus-bridge-broker.service",
          "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
          "asrplus-puller.service", "asrplus-update-manager.service", "asrplus-update-manager.timer",
@@ -69,6 +69,10 @@ LINK = "/var/www/html/asr/asrplus"
 SUDOERS = "/etc/sudoers.d/asrplus-web"
 BACKUPS = "/var/backups/asrplus"
 RESULT = "/var/lib/asrplus/self-update.json"
+RUNTIME_MODE = "/etc/asrplus/runtime.json"
+# The same drop-ins install.sh --docker writes.
+DOCKER_UNITS = ["asrplus-capacity-apply", "asrplus-idle"]
+DOCKER_DROPIN = "# ASRPlus on Docker: written by the ASRPlus installer.\n[Service]\nProtectHome=no\n"
 
 
 class UpgradeError(RuntimeError):
@@ -326,6 +330,28 @@ def restore(folder: Path, states: dict) -> None:
             systemctl("restart", unit, check=False)
 
 
+def docker_dropins() -> None:
+    """On a Docker host, the capacity limit and idle disconnect edit files that often
+    live under /home. A node set up before those drop-ins existed gets them here."""
+    try:
+        mode = json.loads(path(RUNTIME_MODE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(mode, dict) or mode.get("mode") != "docker":
+        return
+    changed = False
+    for unit in DOCKER_UNITS:
+        target = path(UNIT_DIR) / f"{unit}.service.d" / "asrplus-docker.conf"
+        if target.is_file() and target.read_text(encoding="utf-8") == DOCKER_DROPIN:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        target.write_text(DOCKER_DROPIN, encoding="utf-8")
+        target.chmod(0o644)
+        changed = True
+    if changed:
+        systemctl("daemon-reload", check=False)
+
+
 def record(result: dict) -> None:
     target = path(RESULT)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -367,9 +393,10 @@ def upgrade(package: Path) -> int:
     new_version = read_version(package)
     try:
         digest = verify_package(package)
-    except UpgradeError as error:
+        docker_dropins()
+    except (UpgradeError, OSError) as error:
         record_refusal(error, old_version, new_version)
-        raise
+        raise UpgradeError(str(error)) from error
     try:
         old_digest = (path(LIB) / "PACKAGE-SHA256").read_text(encoding="utf-8").strip()
     except OSError:

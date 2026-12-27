@@ -407,6 +407,7 @@ def _clean_node(node: Any) -> dict | None:
     return ({"idle": idle} if idle is not None else {}) | {
         "phase": node.get("phase") if node.get("phase") in {"off", "installed", "removing"} else "off",
         "restartNeeded": node.get("restartNeeded") is True,
+        "docker": node.get("docker") is True,
         "recording": node.get("recording") is True,
         "recordingProblem": str(node.get("recordingProblem") or "")[:200],
         "exemptList": capacity._list_view(node.get("exemptList")),

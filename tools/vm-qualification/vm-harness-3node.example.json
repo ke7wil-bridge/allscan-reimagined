@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "enabled": false,
+  "profile": "three-node",
+  "nodes": [
+    {"name": "josh-asl3-dev-1", "role": "controller", "node_number": "1800", "synthetic_caller": "19101"},
+    {"name": "josh-asl3-dev-2", "role": "member", "node_number": "1801", "synthetic_caller": "19102"},
+    {"name": "josh-asl3-dev-3", "role": "member", "node_number": "1802", "synthetic_caller": "19103"}
+  ]
+}

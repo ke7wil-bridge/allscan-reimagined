@@ -211,6 +211,13 @@ class Rclone(Share):
         found = offnode.OffNode(self.place).list_rclone(self.place.config())
         self.assertEqual(found, [(NAME2, 40), (NAME1, 39)])
 
+    def test_offnode_fetch_uses_count_not_max_size(self):
+        # rclone refuses --max-size when cat reads one named file (real rclone 1.60 test).
+        offnode.OffNode(self.place).fetch_rclone(self.place.config(), NAME1)
+        cat = [c[0] for c in self.rcalls if "cat" in c[0]][0]
+        self.assertNotIn("--max-size", cat)
+        self.assertIn("--count", cat)
+
 
 class FullBackupOverShare(fulltests.Base):
     def setUp(self):
@@ -254,3 +261,12 @@ class FullBackupOverShare(fulltests.Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedRuntimeDirectoryTest(unittest.TestCase):
+    def test_units_sharing_run_dir_keep_it(self):
+        base = Path(__file__).resolve().parents[1] / "package/systemd"
+        for name in ("asrplus-full-backup.service", "asrplus-settings-backup-upload.service"):
+            text = (base / name).read_text(encoding="utf-8")
+            self.assertIn("RuntimeDirectory=asrplus-share", text)
+            self.assertIn("RuntimeDirectoryPreserve=yes", text, name)

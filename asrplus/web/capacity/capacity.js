@@ -58,7 +58,7 @@
     if (node.included && node.settings !== 'applied' && !node.controller) return ['Settings on the way', 'state-warn'];
     if (!status) return [node.included ? 'Waiting for the node' : 'Off', node.included ? 'state-warn' : ''];
     if (status.message) return [status.message, 'state-error'];
-    if (status.restartNeeded) return ['Restart needed', 'state-warn'];
+    if (status.restartNeeded) return [status.docker ? 'Press Restart now to start the limit' : 'Restart needed', 'state-warn'];
     if (status.phase === 'installed') {
       if (status.live && !status.live.available) return ['Not answering', 'state-error'];
       return [status.live && status.live.enforce ? 'Refusing when full' : 'Counting only', 'state-ok'];
@@ -93,9 +93,13 @@
       if (node.node_status && node.node_status.restartNeeded && node.online) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = 'Restart Asterisk';
+        const docker = node.node_status.docker === true;
+        button.textContent = docker ? 'Restart now' : 'Restart Asterisk';
         button.addEventListener('click', () => {
-          if (window.confirm(`Restart Asterisk on ${node.label}? Every station on it is disconnected for a few seconds.`)) {
+          const warning = docker
+            ? `Restart ${node.label} now? Calls on this node drop for about 1 minute. The capacity limit starts as soon as the node is back.`
+            : `Restart Asterisk on ${node.label}? Every station on it is disconnected for a few seconds.`;
+          if (window.confirm(warning)) {
             act({ action: 'restart', node: node.id }).catch(ignore);
           }
         });

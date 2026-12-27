@@ -11,7 +11,7 @@ import sys
 SOCKET = "/run/allscan-reimagined-host/bridge-setup.sock"
 OPERATIONS = {
     "--check-json": "check", "--preflight-json": "preflight",
-    "--queue-update": "queue", "--recover-json": "recover",
+    "--queue-update": "queue", "--recover-json": "recover", "--rollback": "rollback",
     "--status-json": "status", "--diagnostic-json": "diagnostic",
 }
 MAX_RESPONSE = 1024 * 1024

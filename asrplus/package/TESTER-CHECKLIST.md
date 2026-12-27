@@ -6,7 +6,7 @@ It is off until you set it up, and you can turn it off at any time.
 
 What you need:
 
-- ASR already installed and working on every node.
+- ASR already installed and working on every node, directly on the machine. A Docker node can only be a member (test stage): `sudo sh install.sh --docker` on the Docker host; a plain install there refuses and changes nothing. On a Docker member, turning the capacity limit on stages the module and waits: press "Restart now" on the node (calls drop about a minute), then check the limit counts and refuses, and that turning it off and restarting again brings the stock module back.
 - The controller must be reachable from each member over SSH (port 22) on
   your own network. Members never need to be reachable from outside.
 - About 10 minutes for the first two nodes.
@@ -36,9 +36,9 @@ On the node you want in charge (use its own node number and any name you like):
 
 ## 3. Add each member
 
-On the member (its node number, and the controller's address on your network):
+On the member (its node number, and its own address on your network, as the controller reaches it):
 
-    sudo asrplus join --node 2001 --controller 192.168.1.10
+    sudo asrplus join --node 2001 --address 192.168.1.11
 
 It prints a line starting with `sudo asrplus approve ASRPLUS-JOIN-1:`.
 Copy that whole line and run it on the **controller**. The controller prints
@@ -58,6 +58,13 @@ On the controller's ASRPlus page:
 - [ ] Connect a member to another node from the page. The link appears on
       the member within a few seconds.
 - [ ] Disconnect it again from the page.
+- [ ] Open **ASR Assist** under the Command Center. Type "connect 2000 using"
+      and a member's name (use any node you may link to). The panel says the
+      member is connected, and the link shows on the member's card.
+- [ ] Type "disconnect 2000 from" and the same name. The link goes away.
+- [ ] Menu > Rules > ASR Assist: turn on commands for more than one node, save,
+      reload the dashboard, and try "who is connected" and "disconnect 2000 from
+      all nodes".
 - [ ] Key up on a member. The talker shows on the page.
 - [ ] Turn a member off (or unplug its network). The page shows it offline
       within about 30 seconds, and back online when it returns.
@@ -77,14 +84,14 @@ Handy commands on any node:
 
 - Remove one member (on the controller): `sudo asrplus remove 2001`
 - Turn ASRPlus off on a node and delete its keys: `sudo asrplus off --yes`
-- Remove the program too: `sudo ./install.sh --remove` (after `off`)
+- Remove the program too: `sudo ./install.sh --remove` (after `off`; it also clears the old settings files so a new network starts clean)
 
 - [ ] After `remove`, that member can no longer reach the controller.
 
-## Not in this test build
+## Optional features
 
-Bans and moderation, remote ASR updates, and network-wide settings are not
-in this build yet. Only connect, disconnect and status are.
+Bans, shared settings, schedules, alerts and rolling updates are all off until
+you turn them on from the menu. See `docs/operators-manual.md`.
 
 ## Reporting a problem
 

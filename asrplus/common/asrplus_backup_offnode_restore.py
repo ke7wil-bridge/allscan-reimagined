@@ -234,7 +234,7 @@ class OffNode:
 
     def fetch_rclone(self, config, name):
         folder = f'{config["remote"]}:{config["path"]}/{destination.host_label()}'
-        return self.place.rclone(["cat", "--max-size", str(backup.MAX_ARCHIVE), f"{folder}/{name}"], config)
+        return self.place.rclone(["cat", "--count", str(backup.MAX_ARCHIVE + 1), f"{folder}/{name}"], config)
 
     # -- sftp -----------------------------------------------------------------
     def _sftp(self, config, batch):

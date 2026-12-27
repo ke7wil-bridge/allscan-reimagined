@@ -19,6 +19,9 @@ export default defineConfig({
     tailwindcss(),
     ...(mockAllScan ? [allscanMockPlugin()] : []),
   ],
+  build: {
+    rollupOptions: { input: { index: 'index.html', 'assistant-settings': 'assistant-settings.html' } },
+  },
   server: {
     host: '127.0.0.1',
     port: 4173,

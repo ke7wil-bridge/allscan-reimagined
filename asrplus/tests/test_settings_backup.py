@@ -75,6 +75,20 @@ class SettingsBackupTest(unittest.TestCase):
     def day(self, n):
         return datetime(2026, 1, n, 10, tzinfo=timezone.utc)  # 03:00 in fixture node zone
 
+    def test_verify_is_silent_when_backups_are_off(self):
+        # The timer runs "verify" after every check; with backups off and no ASR
+        # encryption helper installed it must not print a failure.
+        import contextlib, io
+        from unittest import mock
+        real, out = backup.Backup, io.StringIO()
+        local = lambda root, state, status, crypto, owner=None: real(self.root, state, status, crypto, zone=ZoneInfo("UTC"))
+        with mock.patch.object(backup, "STATE", self.state), mock.patch.object(backup, "STATUS", self.status), \
+                mock.patch.object(backup.os, "geteuid", return_value=0), mock.patch.object(backup, "Backup", local), \
+                mock.patch.object(backup, "load_asr_crypto", side_effect=ValueError("not installed")), \
+                mock.patch.object(sys, "argv", ["x", "verify"]), contextlib.redirect_stdout(out):
+            self.assertEqual(backup.main(), 0)
+        self.assertEqual(out.getvalue(), "")
+
     def test_defaults_off_no_key_no_archive(self):
         self.assertEqual(self.manager.run(self.day(1))["state"], "off")
         self.assertFalse((self.state / "encryption.key").exists())

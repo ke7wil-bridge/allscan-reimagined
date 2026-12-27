@@ -122,12 +122,6 @@ export function netBridgeModeProtocol(mode: string | undefined | null): string {
   return key.startsWith('dmr-') ? 'dmr' : key
 }
 
-/** Network part of a DMR mode key, or '' for other modes. */
-export function netBridgeModeDmrNetwork(mode: string | undefined | null): string {
-  const key = normalizeNetBridgeModeKey(mode)
-  return key.startsWith('dmr-') ? key.slice(4) : ''
-}
-
 export type NetBridgeModeOption = { value: string; label: string; setUp: boolean }
 
 // Full names for the Net Bridge Mode box. All DMR networks sit side by side first
@@ -173,7 +167,7 @@ export function netBridgeModeOptions(bridges: RuntimeBridgeConfig[]): NetBridgeM
   return [...options].sort((left, right) => rank(left) - rank(right) || (builtIn.get(left.value) ?? 0) - (builtIn.get(right.value) ?? 0))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1.1'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -600,6 +594,7 @@ export type UpdateCheck = {
   checkStatus?: 'checked' | 'pending'
   offer?: UpdateOffer
   releaseNotes?: VerifiedReleaseNotes | null
+  rollback?: { available: boolean; reason?: string; fromVersion?: string; toVersion?: string }
 }
 
 export type UpdateJob = {
@@ -613,6 +608,7 @@ export type UpdateJob = {
   failureReason?: string
   restoration?: 'not_needed' | 'succeeded' | 'failed'
   manualInterventionRequired?: boolean
+  rollback?: { sourceJob: string; fromVersion: string; toVersion: string }
 }
 
 async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', jobId = '', offer?: UpdateOffer): Promise<T> {
@@ -640,6 +636,7 @@ async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', 
 
 export const checkAsrUpdate = () => updateRequest<UpdateCheck>('update-check')
 export const queueAsrUpdate = (offer: UpdateOffer) => updateRequest<UpdateJob>('update-queue', 'POST', '', offer)
+export const queueAsrRollback = () => updateRequest<UpdateJob>('update-rollback', 'POST')
 export const fetchAsrUpdateJob = (jobId: string) =>
   updateRequest<UpdateJob>('update-job-status', 'GET', jobId)
 export const updateJobReportUrl = (jobId: string) => {

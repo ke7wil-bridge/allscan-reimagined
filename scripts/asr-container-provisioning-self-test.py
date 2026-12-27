@@ -1646,6 +1646,15 @@ def main() -> int:
     installer_source = (HERE / "asr-container-host-install.py").read_text(encoding="utf-8")
     compose_source = (HERE.parent / "docker-compose.yml").read_text(encoding="utf-8")
     layered_reapply = (HERE.parent / "docker/layered-reapply.sh").read_text(encoding="utf-8")
+    # Docker Drop Client (#828): the web container reaches Asterisk over AMI with a fixed
+    # command list; no wt-clients helper or extra sudo rule ships in the container.
+    api_source = (HERE.parent / "server/asr-api.php").read_text(encoding="utf-8")
+    assert (HERE.parent / "asr-api.php").read_text(encoding="utf-8") == api_source
+    for fixed in ("'core show channels concise'", "'iax2 show channels'", "'rpt lstats ' . $node",
+                  "'channel request hangup ' . $channel"):
+        assert fixed in api_source, fixed
+    assert "That client is no longer connected." in api_source
+    assert "allscan_wt_clients" not in layered_reapply
     assert "/run/allscan-reimagined-bridge-control:/run/allscan-reimagined-bridge-control:ro" in compose_source
     assert "/run/allscan-reimagined-m17:/run/allscan-reimagined-m17:ro" in compose_source
     assert "layered-asr-state:/var/lib/allscan-reimagined" in compose_source

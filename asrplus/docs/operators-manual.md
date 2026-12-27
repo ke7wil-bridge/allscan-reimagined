@@ -49,7 +49,7 @@ Digital bridges and vocoder emulation normally use more CPU than ASRPlus.
 
 Each node also needs:
 
-1. A working ASL3 and ASR installation.
+1. A working ASL3 and ASR installation, installed directly on the machine. A node where ASR runs in Docker can join only as a member (test stage): install with `sudo sh install.sh --docker` on the Docker host. The capacity limit, idle disconnect and exemptions work there too, with one Asterisk container restart (about a minute, you press "Restart now" and are warned first) when the limit is turned on or off. See the system requirements for what works there.
 2. Python 3.9 or newer, PHP, systemd, and OpenSSH.
 3. A stable node number and address reachable from the master.
 4. Correct time synchronization. Signed commands reject excessive clock skew.
@@ -160,7 +160,7 @@ recording, or idle disconnect, name where each value lives in the adoption
 profile (a file and key, or a value you state). The scan shows what it found.
 Apply copies those same values into ASRPlus but holds every member: capacity
 and idle disconnect stay off or watch-only, so the existing system keeps doing
-the work until you move a node over. Rollback removes everything adopt added.
+the work until you move a node over. Rollback removes everything adopt added. If adopt fails part-way, or the node does not check out right afterwards, adopt puts everything back by itself and says so.
 
 Every member receives the master's values, so compare them first. On each
 member, copy the same profile over, install side by side, and run
@@ -250,6 +250,80 @@ The menu groups pages under Reports, Rules, Alerts & email, Updates, and Theme.
 Preferences controls browser-only display choices. Open ASR returns to the
 ordinary ASR dashboard.
 
+[screenshot: ASRPlus menu with all groups open]
+
+| Group | Pages |
+| --- | --- |
+| Reports | Today so far, Daily reports, Graphs, Station history, Activity log, Download |
+| Rules | Capacity limit, Idle disconnect, Whitelist & exemptions, Bans, DTMF buttons, ASR Assist, Shared Favorites, Schedules |
+| Alerts & email | Alerts, Where to send, Report email, Recent messages |
+| Updates | Rolling updates, Recent activity, Settings backups |
+| Theme | Logo & name and the colour themes |
+
+Every page needs an ASR administrator account. Every optional feature on these
+pages is **off by default** and does nothing until you turn it on. The one
+exception is the ASR Assist panel on the dashboard, which is shown until you
+hide it (section 4.7).
+
+### 4.6 Reports and the Activity log
+
+**Reports** show what the network recorded: today so far, one report per day,
+graphs for a date range, a station search by callsign or node number, and
+CSV downloads (daily totals, station activity) that open in any spreadsheet.
+Report dates follow the master's time zone. Clock times are shown in your
+browser's time zone.
+
+[screenshot: Reports, Today so far]
+
+**Activity log** (Reports > Activity log) lists every button pressed on the
+ASRPlus pages: which ASR account pressed it, when, which hub or node, and what
+happened. The result is one of **done**, **queued** (accepted, not yet
+confirmed), **failed**, **refused**, or **uncertain**. Pick a date range, or
+type an account, hub or node to narrow the list. The log is not a feature you
+switch on: the control helpers write to it after each request. It is kept small:
+when the file passes 1 MB it is set aside as an older file, replacing the
+previous older file, so about two files' worth is kept. If the page says
+the web server cannot read the log, run `sudo asrplus check` on that node.
+
+[screenshot: Activity log with a date range and an account filter]
+
+### 4.7 ASR Assist
+
+The **ASR Assist** panel is under the Command Center. Open it, type what you
+want, and press **Send**. Use a node's name or its number.
+
+| Say | What happens |
+| --- | --- |
+| connect 12345 using *node* | That node connects to 12345. |
+| connect 12345 to 54321 using *node* | That node connects to both, which joins them. |
+| disconnect 12345 from *node* | That node drops 12345. |
+| monitor 12345 using *node* | That node only listens to 12345. |
+| connect all nodes to 12345 | Every node connects (turn this on first, below). |
+| disconnect 12345 from all nodes | Every node that has 12345 drops it (same switch). |
+| kick W1AW on *node* | Removes that station from a bridge. |
+| ban W1AW for 1 hour | Network ban, when ban sharing is on. |
+| list schedules, pause schedule *name* for 1 hour | Schedules, when schedule control is on. |
+| who is connected, who is talking, where is W1AW, network status | Answers from the live page. |
+
+If you do not say a node, the one picked in the Command Center is used. If none
+is picked, ASR Assist asks. It acts at once, with no second question.
+
+ASR Assist can do only what the dashboard buttons can do. A node that has a
+control turned off still refuses it. It says a node is connected only after that
+node confirms it. With "all nodes", a node that already reaches the place you
+named is left alone so the audio cannot loop. It never drops every link at once.
+
+To speak instead of typing, open **Menu > Preferences** and turn on **Talk to
+ASR Assist**. Your browser may send your speech to its maker (Google or Apple).
+
+[screenshot: ASR Assist panel on the dashboard]
+
+Open **Rules > ASR Assist** to choose what it may do:
+
+1. **On the ASRPlus dashboard** hides the panel or turns off one kind of
+   command. **Commands for more than one node at once** is off by default.
+2. **On the nodes** is covered in section 5.14.
+
 ## 5. Optional features
 
 Every feature in this section is **off by default**. Enable only the features
@@ -328,6 +402,19 @@ at a time. Rolling updates are **off by default**.
 5. Review the pinned version and checksum.
 6. Start the rollout.
 
+[screenshot: Rolling updates, Nodes and order]
+
+Under **When**, choose **Any time** or a daily window (default 3 to 4 PM) in a
+time zone you set. A new node only starts inside the window. Traffic never
+holds an update: only the node's web page restarts. **Settle each node for**
+(1, 2, 5 or 10 minutes) is how long a node must stay healthy before the next
+one starts. **Releases** chooses final releases only, or also beta and release
+candidates.
+
+`sudo asrplus update show` lists each node's step and percent and the overall
+percent. Percent counts finished steps, so a slow node such as a Raspberry Pi can
+stay on one number for several minutes while it installs.
+
 Only one node starts at a time. The next node waits for the previous node to
 report the new ASR version and healthy ASRPlus status. Pause stops new nodes
 from starting. Retry, skip, or cancel a held node only after reading its
@@ -351,6 +438,8 @@ list.
 4. Pause or resume a listed cron schedule, or enable, disable, pause, or resume
    a listed timer.
 
+[screenshot: Schedules page with a timed pause]
+
 A pause can last until you resume it, or 30 minutes, 1, 4, 12 or 24 hours. A
 timed pause ends by itself on the node, even if the master is off, the node was
 restarted, or schedule control has been turned off since. The page shows when it
@@ -365,9 +454,18 @@ listed.
 Network ban sharing is **off by default**.
 
 1. Open **Rules > Bans**.
-2. Turn sharing on.
-3. Choose a callsign or node, duration, and optional reason.
-4. Verify each node's state.
+2. Turn **Share bans with every node** on and save.
+3. Under **Ban a station**, choose **Callsign** or **Node number**, who, how
+   long, and (node bans only) an optional reason.
+4. Verify each node's state under **Current bans**.
+
+A callsign ban keeps that person off AllStar, EchoLink and your bridges. A node
+ban blocks one AllStar node. Nodes of this network cannot be banned. A ban made
+on a node is always applied on that node. While sharing is **off**, nothing is
+sent to other nodes, and they refuse network bans. Bans already made stay where
+they are.
+
+[screenshot: Bans page with a current ban]
 
 ASR owns the actual ban lists. ASRPlus asks ASR's installed helpers to apply or
 remove the rule on participating nodes. A member whose signed ban-sharing
@@ -379,8 +477,11 @@ Shared DTMF buttons are **off by default**.
 
 1. Open **Rules > DTMF buttons**.
 2. Import one node's current ASR buttons if desired.
-3. Add, remove, and order up to 24 buttons.
+3. Add, remove, and order up to 24 buttons. A command starts with `*` and
+   uses only 0-9, A-D, `*`, `#` and `;`.
 4. Turn sharing on and save.
+
+[screenshot: DTMF buttons list]
 
 Each node preserves its own previous list before the first shared list is
 applied. Turning sharing off restores that node's saved list. Changes made
@@ -398,7 +499,11 @@ Shared Favorites are **off by default**.
 
 ASRPlus compares the expected fingerprint again before writing. It never
 silently overwrites a locally changed list. An offline node receives the
-approved list after it returns.
+approved list after it returns. A node still running an older ASR gets a plain
+"needs update" message and stays online. More detail is in
+`shared-favorites.md`.
+
+[screenshot: Shared Favorites with one node differing]
 
 ### 5.9 Alerts and report email
 
@@ -410,27 +515,52 @@ Alerts are **off by default** and master-only.
 4. Set thresholds, reminders, and quiet hours.
 5. Turn alerts on.
 
-Optional checks, each with its own switch, cover: a node offline or stale,
-capacity reached or refused, idle disconnects, a node's radio software
-(app_rpt) not running, a failed ASR or ASRPlus update, and a missed or failed
-settings backup (on once alerts are on).
+Supported channel types are Email, ntfy, Telegram, Discord, and a Slack-style
+webhook. Passwords, tokens and webhook addresses are stored root-only on the
+master and never shown again. **Send a test to all** checks every channel that
+is on.
+
+[screenshot: Alerts, Where to send]
+
+Optional checks, each with its own switch, cover: a node stops reporting, the
+master's status feed goes stale, a node nears its capacity limit, callers are
+refused at the limit, an idle station is disconnected, a node's radio software
+(app_rpt) is not running, an update failed, a settings backup fails or is
+missed, and a problem clears.
 
 ASRPlus sends one notice when a problem begins and one when it clears. Quiet
 hours delay notices; they do not discard an active problem.
 
-Daily and weekly report email is **off by default**. It uses configured email
-channels, never sends old reports from before it was enabled, and retries a
-failed report for a bounded period.
+**Report email** (Alerts & email > Report email) is **off by default**. Turn on
+**Email reports**, then choose **Daily report** (sent after each day ends),
+**Weekly summary** and its weekday, the time to send, and how many busiest
+stations to list (0 to 25). Tick which email channels receive it; with none
+ticked it goes to every email channel that is on. **Send a test report** checks
+delivery. It never sends reports from before it was turned on, sends each
+report once, and retries a failed send for two hours.
 
-The settings file guard is **off by default**. It reports content, ownership,
-mode, removal, or replacement changes in selected `/etc` or `/opt` files. It
-does not repair them. Use **Accept current files** only after verifying the
-change is intended.
+[screenshot: Report email settings]
+
+The **settings file guard** (Alerts & email > Alerts, **Settings file guard**)
+is **off by default** and needs Alerts to be on. List up to 20 files, one full
+path per line under `/etc` or `/opt`; the page suggests the Asterisk and ASR
+configuration files. It checks them about once a minute and sends an alert when
+one changes, is removed, or has its owner or permissions changed without your
+approval. A file is approved as it is when you add it. It only looks; it never
+repairs or restores a file. Use **Accept current files** only after verifying
+the change is intended.
+
+[screenshot: Settings file guard]
 
 ### 5.10 Live talker updates
 
-Live talker updates are **off by default**. When enabled, the master opens one
-extra read-only feed to each member. If a feed stalls or ends, ASRPlus deletes
+Live talker updates are **off by default**. Turn them on under
+**Updates > Live talker updates** (**Follow talkers as they change**, then Save).
+Normally the dashboard learns who is talking each time it asks a node for its
+status. When enabled, the master opens one extra read-only feed to each member;
+only who is talking and who is linked is sent early, and commands and settings
+use the normal requests. The page shows how many nodes are sending live updates
+right now. If a feed stalls or ends, ASRPlus deletes
 its live cache and returns to ordinary polling. Turn this feature off first on
 a constrained master.
 
@@ -501,8 +631,13 @@ The custom logo and name are **off by default**.
 3. Set the display name if it should differ from the network name.
 4. Turn branding on.
 
-The browser scales the image and the server writes a new PNG without metadata.
-SVG is not accepted. Reset returns to the ASR logo.
+The browser shrinks the image to header size (at most 512 pixels tall) and the
+server writes a new PNG without metadata. A wide logo with a see-through or
+dark background works best. SVG is not accepted. Leave the name empty to keep
+the network's own name. Only ASRPlus pages change; nodes are never touched.
+**Use the ASR logo** resets it.
+
+[screenshot: Logo & name page]
 
 ### 5.13 EchoLink identity logging
 
@@ -516,6 +651,32 @@ sudo asrplus echolink-logging off
 
 Enable it only when ASR's EchoLink session sampler and the private rotated
 debug log are installed. Do not run it beside another owner of the same log.
+
+### 5.14 ASR Assist on your nodes
+
+Each node's own ASR page has its own ASR Assist. Setting it from the master is
+**off by default**.
+
+1. Open **Rules > ASR Assist** and go to **On the nodes**.
+2. Turn on **Set ASR Assist on the nodes ticked below** and tick the nodes.
+3. Choose whether it is on, and where answers come from. **Quick answers** is
+   free, needs no AI and is enough for node commands.
+4. For a model on your own computer, enter an address every ticked node can
+   reach. Tick only what the model may see.
+5. Press **Save and send**, then wait until each node says **Set from here**.
+
+[screenshot: ASR Assist settings page]
+
+Each node keeps its own settings aside first. Untick a node, or turn this off,
+and that node gets them back. Changes made on a ticked node are replaced by the
+master's settings. **Needs a newer ASRPlus** means that node must be updated
+first; nothing is sent to it.
+
+A cloud model's API key is never sent from the master. Enter it on each node
+under **Settings > My Account > ASR Assist settings**.
+
+From a terminal on the master, `sudo asrplus-assist show` prints the state and
+`sudo asrplus-assist off` gives every node its own settings back.
 
 ## 6. Security model
 
@@ -671,7 +832,7 @@ Remove members first and the master last.
 
 1. On the master run `sudo asrplus remove <node>`.
 2. On that member run `sudo asrplus off --yes`.
-3. From the unpacked package run `sudo ./install.sh --remove`.
+3. From the unpacked package run `sudo ./install.sh --remove`. This also deletes the old settings files in `/etc/asrplus`, `/etc/asrplus-capacity` and `/etc/asrplus-idle`, so a new network starts clean.
 4. Verify ASR and Asterisk still operate normally.
 
 ### 10.2 Remove the master

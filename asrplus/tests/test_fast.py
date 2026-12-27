@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "common"))
@@ -179,8 +180,19 @@ class Fast(unittest.TestCase):
             steps["n"] += 1
             self.clock.sleep(seconds)
             links["now"] = {4: "b", 12: "boom", 20: "c"}.get(steps["n"], links["now"])
-        out = [json.loads(x) for x in fast.stream(path, NODE, clock=self.clock, sleep=sleep, seconds=3.0,
-                                                  links=lambda: links["now"], status=status)]
+        class Inline:
+            """Runs the status build right away, so the fake clock never races a real thread."""
+            def __init__(self, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+            def is_alive(self):
+                return False
+        with mock.patch.object(fast.threading, "Thread", Inline):
+            out = [json.loads(x) for x in fast.stream(path, NODE, clock=self.clock, sleep=sleep, seconds=3.0,
+                                                      links=lambda: links["now"], status=status)]
         statuses = [x for x in out if x.get("kind") == "status"]
         self.assertEqual([x["status"]["connections"] for x in statuses], [["b"], ["c"]])  # not at start; failure skipped
         self.assertTrue(all(x["node"] == NODE for x in statuses))
@@ -364,7 +376,18 @@ sys.exit(agent.talkers_stream({{"node": {NODE!r}, "talkerStatus": {str(talkers)!
         worker = threading.Thread(target=ENDPOINT.fast_stream_once, args=(definition, stop), daemon=True)
         try:
             worker.start()
-            time.sleep(1.0)  # feed is up; nothing stored yet because nothing changed
+            # Wait until the feed has really started (not a fixed sleep: on a busy machine the
+            # member process starts late, and a link set before its first look is taken as the
+            # starting state, not a change). Two different talker frames mean it has looped once.
+            feed = fast.FAST_ROOT / "hub-b.json"
+            seen, deadline = set(), time.monotonic() + 20
+            while len(seen) < 2 and time.monotonic() < deadline:
+                try:
+                    seen.add(json.loads(feed.read_text())["observed_epoch_ms"])
+                except (OSError, ValueError, KeyError):
+                    pass
+                time.sleep(0.02)
+            self.assertGreaterEqual(len(seen), 2, "the live feed never started")
             stored = self.root / "remote-status" / "hub-b.json"
             self.assertFalse(stored.exists())
             started = time.monotonic()
