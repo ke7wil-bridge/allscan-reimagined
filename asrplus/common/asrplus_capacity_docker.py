@@ -135,6 +135,19 @@ def mounted_by_us(inspected: dict, env) -> bool:
                for mount in inspected.get("Mounts") or [])
 
 
+def in_use(env, info: dict) -> bool:
+    """True while the container would still start with our files mounted: a plain restart keeps
+    old mounts, so only a recreate frees them. Not being able to tell counts as in use."""
+    if not env.path(STAGED_MODULE).exists():
+        return False
+    if "container" not in info:
+        return True
+    inspected = inspect(env, info)
+    if inspected:
+        return mounted_by_us(inspected, env)
+    return env.run(info["docker"], "version").returncode != 0
+
+
 def override_text(env) -> str:
     module = str(env.path(STAGED_MODULE))
     return (f"{MARK}\nservices:\n  SERVICE:\n    volumes:\n"
@@ -192,9 +205,10 @@ def prepare(env, info: dict, compose: dict, module: dict, gid: int, uid: int | N
 
 
 def unstage(env, *, everything: bool) -> None:
-    """Take the override away (the next container start is stock). everything: the staged files too."""
+    """Take the override away (the next container start is stock). everything: the staged files
+    too, unless the container still mounts them (it could not start again without them)."""
     env.path(OVERRIDE).unlink(missing_ok=True)
-    if everything:
+    if everything and not in_use(env, env.docker):
         env.path(STAGED_MODULE).unlink(missing_ok=True)
         drop = env.path(DROPIN)
         if drop.exists():
