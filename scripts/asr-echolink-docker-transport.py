@@ -3,7 +3,7 @@
 No activation, logger mutation, container creation, or host Docker socket mounts.
 The upstream native sampler and PHP identity pipeline remain unchanged.
 """
-import fcntl, importlib.machinery, importlib.util, json, os, stat, subprocess, time
+import base64, fcntl, importlib.machinery, importlib.util, json, os, select, stat, subprocess, time
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -18,11 +18,91 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 native = importlib.util.module_from_spec(spec)
 loader.exec_module(native)
 
+TIMEOUT = 3
+# A fresh `docker exec` per probe costs a runc start each time (about six per
+# second here). Each container instead gets one long-lived `docker exec -i`
+# running this loop; every request still runs as its own process with the
+# same argv, default user, stdin and per-request 3 s deadline. Failed or
+# timed-out requests are never retried: the channel is killed and the error
+# raised exactly as `subprocess.run(..., check=True, timeout=3)` raised it.
+CHANNEL_SERVER = r'''
+import base64,json,subprocess,sys
+for line in sys.stdin:
+    q=json.loads(line)
+    io={'stdin':subprocess.DEVNULL} if q['input'] is None else {'input':base64.b64decode(q['input'])}
+    try:
+        p=subprocess.run(q['argv'],capture_output=True,timeout=q['timeout'],**io)
+        rc,out,err=p.returncode,p.stdout,p.stderr
+        if rc<0: rc=128-rc
+    except subprocess.TimeoutExpired: rc,out,err=None,b'',b''
+    except FileNotFoundError: rc,out,err=127,b'',b''
+    except OSError: rc,out,err=126,b'',b''
+    sys.stdout.write(json.dumps({'rc':rc,'out':base64.b64encode(out[:q['limit']+1]).decode(),'err':base64.b64encode(err[:65536]).decode()})+'\n')
+    sys.stdout.flush()
+'''
+_channels = {}
+
+def _open_channel(container):
+    # GOMAXPROCS=1 keeps each idle docker client at ~6 threads (unit TasksMax=32).
+    proc = subprocess.Popen(['/usr/bin/docker', 'exec', '-i', container, '/usr/bin/python3', '-I', '-B', '-c', CHANNEL_SERVER],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env={**os.environ, 'GOMAXPROCS': '1'})
+    _channels[container] = proc
+    return proc
+
+def _drop_channel(container):
+    proc = _channels.pop(container, None)
+    if proc is None: return
+    try: proc.kill()
+    except OSError: pass
+    proc.wait()
+    for pipe in (proc.stdin, proc.stdout):
+        try: pipe.close()
+        except OSError: pass
+
+def close_channels():
+    for container in list(_channels): _drop_channel(container)
+
 def _exec(container, args, limit, data=None):
     if container not in (ASL, WEB): raise ValueError('unapproved container')
-    result = subprocess.run(['/usr/bin/docker', 'exec', *(['-i'] if data is not None else []), container, *args], input=data, capture_output=True, check=True, timeout=3)
-    if len(result.stdout) > limit: raise ValueError('oversized evidence')
-    return result.stdout
+    argv = ['/usr/bin/docker', 'exec', *(['-i'] if data is not None else []), container, *args]
+    deadline = time.monotonic() + TIMEOUT
+    proc = _channels.get(container)
+    if proc is None or proc.poll() is not None:
+        _drop_channel(container)
+        proc = _open_channel(container)
+    request = json.dumps({'argv': list(args), 'limit': limit, 'timeout': max(0.05, deadline - time.monotonic()),
+                          'input': None if data is None else base64.b64encode(data).decode()}).encode() + b'\n'
+    try:
+        try:
+            proc.stdin.write(request); proc.stdin.flush()
+        except BrokenPipeError:
+            # The channel had already exited, so nothing ran; open the
+            # fresh exec the old code would have spawned (not a retry).
+            _drop_channel(container)
+            proc = _open_channel(container)
+            proc.stdin.write(request); proc.stdin.flush()
+        reply = bytearray()
+        cap = (limit + 65538) * 4 // 3 + 1024
+        while not reply.endswith(b'\n'):
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                raise subprocess.TimeoutExpired(argv, TIMEOUT)
+            part = os.read(proc.stdout.fileno(), 65536)
+            if not part: raise subprocess.CalledProcessError(125, argv)
+            reply.extend(part)
+            if len(reply) > cap: raise ValueError('oversized evidence')
+        reply = json.loads(reply)
+    except BaseException:
+        _drop_channel(container)
+        raise
+    out = base64.b64decode(reply['out'])
+    if reply['rc'] is None:
+        _drop_channel(container)
+        raise subprocess.TimeoutExpired(argv, TIMEOUT)
+    if reply['rc']: raise subprocess.CalledProcessError(reply['rc'], argv, out, base64.b64decode(reply['err']))
+    if len(out) > limit: raise ValueError('oversized evidence')
+    return out
 
 def containers_ready():
     """Only inspect the fixed existing pair; never start or recreate either."""
