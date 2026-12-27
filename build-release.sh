@@ -367,6 +367,7 @@ run_misc() (
 python3 "$ROOT/scripts/asr-test-inventory-self-test.py"
 python3 "$ROOT/scripts/asr-hub-voip-sysctl-self-test.py"
 python3 "$ROOT/scripts/asr-zello-state-retention-self-test.py"
+python3 "$ROOT/scripts/asr-zello-egress-container-self-test.py"
 php -d zend.assertions=1 -d assert.exception=1 "$ROOT/scripts/asr-performance-contract-self-test.php"
 php "$ROOT/scripts/asr-cpu-temperature-self-test.php"
 python3 "$ROOT/scripts/asr-authoritative-feed-self-test.py"
