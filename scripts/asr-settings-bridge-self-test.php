@@ -128,6 +128,12 @@ foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'
     check(str_contains($controller, 'asrSettingsPreserveManualHolds($config, $current)') && str_contains($controller, 'flock($lock, LOCK_EX | LOCK_NB)'), "$compatVersion missing synchronized Settings hold preservation.");
 }
 
+// #903: a stale Settings page posting a removed Net Bridge row gets a refresh message, not an ABInfo path prompt.
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.14'] as $version) {
+    $source = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
+    check(str_contains($source, 'This Settings page is out of date. Refresh it and try again.') && strpos($source, 'This Settings page is out of date.') < strpos($source, 'needs an ABInfo path'), "$version missing stale-page message for removed Net Bridge rows (#903).");
+}
+
 // #342: a reordered save preserves only the latest same-instance qualification.
 $standard = ['id'=>'m17_standard','node'=>'1005','mode'=>'m17','cardType'=>'standard','backendMode'=>'managed',
     'm17AudioQualified'=>true,'m17QualificationState'=>'qualified','m17QualificationEvidence'=>['inboundAudioEpoch'=>10,'outboundAudioEpoch'=>11]];
