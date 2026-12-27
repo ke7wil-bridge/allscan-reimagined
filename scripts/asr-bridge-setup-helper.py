@@ -1284,7 +1284,7 @@ def zello_retirement_command(payload: dict[str, Any], apply: bool) -> dict[str, 
                           "what ASR installed. Check removal again; if this repeats, ask your node administrator.") from None
     if not apply:
         # Do not expose private ownership metadata or file hashes to the browser.
-        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","leftoverFiles","preserve","digest")}
+        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","leftoverFiles","preserve","digest") if k in result}
     return {"ok":True,"retired":True,"bridgeId":result["bridgeId"],"bridgeNode":result["bridgeNode"]}
 
 
