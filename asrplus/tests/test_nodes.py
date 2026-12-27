@@ -261,6 +261,89 @@ class NodesTests(unittest.TestCase):
         self.assertTrue((self.master_root / "etc/allscan-reimagined/asrplus-network.json").exists())
         self.assertFalse(self.web(self.member, action="leave")["ok"])
 
+    # -- the station limit and Leave / Approve ----------------------------------
+    def joined_member(self):
+        self.approve_and_finish(self.join_code())
+        self.assertEqual(self.web(self.member, action="overview")["role"], "member")
+
+    def fake_limit(self, installed=True, stations=0, fail_on=None):
+        """Replace what touches Asterisk: the limit is 'installed' until the steps ran."""
+        state = {"installed": installed, "calls": []}
+        self.member.limit_installed = lambda: state["installed"]
+        self.member.stations_connected = lambda: stations
+        def step(*args):
+            state["calls"].append(args)
+            if fail_on == args[0]:
+                return subprocess.CompletedProcess(args, 1, "", "systemctl failed\nmore")
+            if args == ("restart",):
+                state["installed"] = False
+            return subprocess.CompletedProcess(args, 0, "", "")
+        self.member.capacity_step = step
+        return state
+
+    def test_leave_with_the_limit_installed_asks_first_and_never_shows_sudo(self):
+        self.joined_member()
+        state = self.fake_limit()
+        self.assertTrue(self.web(self.member, action="overview")["limitInstalled"])
+        refused = self.web(self.member, action="leave")
+        self.assertFalse(refused["ok"])
+        self.assertIn("turns it off here and restarts Asterisk", refused["error"])
+        self.assertNotIn("sudo", refused["error"]); self.assertNotIn("asrplus-capacity", refused["error"])
+        self.assertEqual(state["calls"], [])
+        self.assertEqual(self.web(self.member, action="overview")["role"], "member")
+
+    def test_leave_turns_the_limit_off_then_leaves_even_after_the_master_removed_the_node(self):
+        self.joined_member()
+        self.assertTrue(self.web(self.master, action="remove", node="2001", confirm="2001")["ok"])
+        state = self.fake_limit()
+        left = self.web(self.member, action="leave", turnOffLimit=True)
+        self.assertTrue(left["ok"], left)
+        self.assertEqual([c[0] for c in state["calls"]], ["off", "apply", "restart", "apply"])
+        self.assertEqual(self.web(self.member, action="overview")["role"], "none")
+
+    def test_leave_is_refused_while_a_station_is_connected_or_when_that_cannot_be_told(self):
+        self.joined_member()
+        state = self.fake_limit(stations=2)
+        busy = self.web(self.member, action="leave", turnOffLimit=True)
+        self.assertFalse(busy["ok"])
+        self.assertIn("2 stations are connected", busy["error"]); self.assertIn("Nothing was changed", busy["error"])
+        self.assertEqual(state["calls"], [])
+        self.member.stations_connected = lambda: None
+        unknown = self.web(self.member, action="leave", turnOffLimit=True)
+        self.assertFalse(unknown["ok"]); self.assertIn("nothing was changed", unknown["error"])
+        self.assertEqual(state["calls"], [])
+        self.assertEqual(self.web(self.member, action="overview")["role"], "member")
+
+    def test_leave_stays_in_the_network_when_turning_the_limit_off_fails(self):
+        self.joined_member()
+        state = self.fake_limit(fail_on="restart")
+        out = self.web(self.member, action="leave", turnOffLimit=True)
+        self.assertFalse(out["ok"]); self.assertIn("You are still in the network", out["error"]); self.assertIn("systemctl failed", out["error"])
+        self.assertNotIn("more", out["error"])
+        self.assertEqual(self.web(self.member, action="overview")["role"], "member")
+
+    def test_leave_without_a_limit_is_unchanged_and_the_flag_is_harmless(self):
+        self.joined_member()
+        state = self.fake_limit(installed=False)
+        left = self.web(self.member, action="leave", turnOffLimit=True)
+        self.assertTrue(left["ok"], left)
+        self.assertEqual(state["calls"], [])
+
+    def test_approve_notes_the_station_limit_only_when_it_will_be_installed_on_that_node(self):
+        conf = self.master_root / "etc/asrplus/capacity.json"
+        def pending_limit(settings):
+            if settings is None: conf.unlink(missing_ok=True)
+            else:
+                conf.parent.mkdir(parents=True, exist_ok=True); conf.write_text(json.dumps(settings))
+            made = self.join_code()
+            row = self.web(self.master, action="submit", code=made["code"])["pending"][0]
+            self.web(self.master, action="dismiss", id=row["id"])
+            return row["limit"]
+        self.assertIsNone(pending_limit(None))
+        self.assertIsNone(pending_limit({"enforce": False, "limit": 2, "nodes": ["n2001"]}))
+        self.assertIsNone(pending_limit({"enforce": True, "limit": 2, "nodes": ["n9999"]}))
+        self.assertEqual(pending_limit({"enforce": True, "limit": 2, "nodes": ["n2001"]}), {"stations": 2})
+
     def test_an_unfinished_join_can_be_cancelled(self):
         self.join_code()
         self.assertEqual(self.web(self.member, action="overview")["joining"]["node"], "2001")

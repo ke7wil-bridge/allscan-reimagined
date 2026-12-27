@@ -23,6 +23,7 @@ import importlib.util
 import io
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -48,7 +49,7 @@ CLOCK_SLACK = 300         # a member clock this far ahead is tolerated
 MAX_PENDING = 20
 NONCE = re.compile(r"^[0-9a-f]{16}$")
 WEB_KEYS = {"action", "actor", "id", "fingerprint", "code", "node", "confirm", "address", "label",
-            "allowBridgeControl", "masterFingerprint"}
+            "allowBridgeControl", "masterFingerprint", "turnOffLimit"}
 ACTIVITY = {
     "submit": lambda r: "Receive a join request",
     "approve": lambda r: "Approve a node's join request",
@@ -92,11 +93,26 @@ def member_rows(network: dict) -> list[dict]:
     return rows
 
 
+def limit_for_new_node(node: str) -> dict | None:
+    """Master side: when approving this node would also install the network's station limit on it
+    (the limit is on, and this node's place in it is ticked), say how many stations the limit allows."""
+    try:
+        env = S.asrplus_capacity_network.Env(S.ROOT)
+        raw = S.asrplus_capacity._read_json(env.path(S.asrplus_capacity_network.SETTINGS))
+        if not isinstance(raw, dict) or raw.get("enforce") is not True or f"n{node}" not in (raw.get("nodes") or []):
+            return None
+        limit = S.asrplus_capacity_network.load_settings(env, S.asrplus_capacity_network.network(env))["limit"]
+    except Exception:  # noqa: BLE001  (the note is only a courtesy; approving works without it)
+        return None
+    return {"stations": limit}
+
+
 def pending_row(p: dict, network: dict, now: float) -> dict:
     existing = next((h for h in network["hubs"] if h["node"] == p["node"] and not h.get("controller")), None)
     row = {"id": p["id"], "node": p["node"], "label": p["label"], "address": p["address"],
            "fingerprint": p["fingerprint"], "bridgeControl": p["bridgeControl"],
-           "minutesLeft": max(1, int((p["expiresAt"] - now) // 60)), "replaces": None}
+           "minutesLeft": max(1, int((p["expiresAt"] - now) // 60)), "replaces": None,
+           "limit": limit_for_new_node(p["node"])}
     if existing:
         row["replaces"] = {"label": existing["label"], "address": existing.get("address", "")}
     return row
@@ -110,7 +126,7 @@ def overview(now: float) -> dict:
         return {"ok": True, "role": role, "network": network["name"], "members": member_rows(network),
                 "pending": [pending_row(p, network, now) for p in store["pending"]]}
     state = S.read_json(S.JOIN_STATE)
-    return {"ok": True, "role": role or "none",
+    return {"ok": True, "role": role or "none", "limitInstalled": limit_installed() if role == "member" else False,
             "joining": ({"node": state["node"], "label": state["label"]} if state else None)}
 
 
@@ -261,10 +277,64 @@ def finish(request: dict, now: float) -> dict:
     return overview(now) | {"message": buffer.getvalue().strip()}
 
 
+CAPACITY_TOOL = str(Path(__file__).resolve().with_name("asrplus-capacity"))   # a fixed program, with fixed arguments only
+LIMIT_NOTE = ("The station limit is installed on this node. Leaving turns it off here and restarts Asterisk, which drops "
+              "any calls on this node for about a minute. Choose Leave this network again and confirm that.")
+
+
+def limit_installed() -> bool:
+    """True while the station limit is installed here, or still being taken out until Asterisk restarts."""
+    try:
+        view = S.asrplus_capacity.status(S.asrplus_capacity.Env(S.ROOT))
+    except Exception:  # noqa: BLE001
+        return False
+    return view.get("phase") != "off" or view.get("restartNeeded") is True
+
+
+def stations_connected() -> int | None:
+    """How many stations are connected to this node right now; None when that cannot be told."""
+    try:
+        live = S.asrplus_capacity.status(S.asrplus_capacity.Env(S.ROOT)).get("live")
+        if isinstance(live, dict) and isinstance(live.get("connected"), int) and not isinstance(live["connected"], bool):
+            return live["connected"]
+        node = str((S.read_json(S.AGENT_CONFIG) or {}).get("node", ""))
+        if not re.fullmatch(r"[0-9]{3,10}", node):
+            return None
+        result = subprocess.run(["asterisk", "-rx", f"rpt nodes {node}"], capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return 0 if "<NONE>" in result.stdout else len([ln for ln in result.stdout.splitlines() if re.match(r"\s*[0-9]{3,10}\b", ln)])
+
+
+def capacity_step(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([CAPACITY_TOOL, *args], capture_output=True, text=True, timeout=240, check=False)
+
+
 def leave(request: dict, now: float) -> dict:
-    """The same as `sudo asrplus off --yes` on a member: for a node the master already removed (or that wants out)."""
+    """The same as `sudo asrplus off --yes` on a member: for a node the master already removed (or that wants out).
+    While the station limit is installed here, it is turned off first (and Asterisk restarted) after a confirmation,
+    never while a station is connected."""
     if S.role() != "member":
         raise S.SetupError("This node is not a member of a network.")
+    if limit_installed():
+        if request.get("turnOffLimit") is not True:
+            raise S.SetupError(LIMIT_NOTE)
+        count = stations_connected()
+        if count is None:
+            raise S.SetupError("Could not check whether stations are connected, so nothing was changed. Try again in a minute.")
+        if count > 0:
+            raise S.SetupError(f"{count} station{'s are' if count != 1 else ' is'} connected to this node now, and restarting Asterisk would "
+                               "drop them. Nothing was changed. Wait until none are connected, then try again.")
+        for args in (("off",), ("apply",), ("restart",), ("apply",)):
+            result = capacity_step(*args)
+            if result.returncode != 0:
+                reason = (result.stderr or result.stdout or "").strip().splitlines()[:1]
+                raise S.SetupError("The station limit could not be turned off here"
+                                   + (f" ({reason[0][:140]})" if reason else "") + ". You are still in the network. Try again.")
+        if limit_installed():
+            raise S.SetupError("The station limit is still being removed. You are still in the network. Try again in a minute.")
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
         S.off(SimpleNamespace(yes=True))

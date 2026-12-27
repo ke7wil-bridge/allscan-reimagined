@@ -51,10 +51,10 @@
   // 4 characters at a time, so two people can read a fingerprint to each other.
   const grouped = (fp) => 'SHA256: ' + String(fp).replace(/^SHA256:/, '').replace(/(.{4})(?=.)/g, '$1 ');
 
-  function ask({ title, text, yes, field, facts = [], check = '' }) {
+  function ask({ title, text, yes, field, facts = [], check = '', expect = '', note = '' }) {
     const dialog = $('nodes-dialog');
     $('nodes-dialog-title').textContent = title;
-    $('nodes-dialog-text').textContent = text;
+    $('nodes-dialog-text').textContent = note ? `${text} ${note}` : text;
     const list = $('nodes-dialog-facts');
     list.replaceChildren();
     facts.forEach(([k, v, mono]) => { list.append(el('dt', k), el('dd', v, mono ? 'mono' : '')); });
@@ -67,11 +67,14 @@
     input.value = '';
     if (field) label.textContent = field;
     $('nodes-dialog-yes').textContent = yes;
-    const gate = () => { $('nodes-dialog-yes').disabled = Boolean(check) && !$('nodes-dialog-check').checked; };
+    const gate = () => {
+      $('nodes-dialog-yes').disabled = (Boolean(check) && !$('nodes-dialog-check').checked) || (Boolean(expect) && input.value.trim() !== expect);
+    };
     $('nodes-dialog-check').onchange = gate;
+    input.oninput = gate;
     gate();
     return new Promise((resolve) => {
-      const done = (value) => { dialog.close(); $('nodes-dialog-yes').onclick = $('nodes-dialog-no').onclick = $('nodes-dialog-check').onchange = null; resolve(value); };
+      const done = (value) => { dialog.close(); $('nodes-dialog-yes').onclick = $('nodes-dialog-no').onclick = $('nodes-dialog-check').onchange = input.oninput = null; resolve(value); };
       $('nodes-dialog-yes').onclick = () => { if (!$('nodes-dialog-yes').disabled) done(field ? input.value.trim() : true); };
       $('nodes-dialog-no').onclick = () => done(null);
       dialog.addEventListener('cancel', () => done(null), { once: true });
@@ -113,6 +116,7 @@
     const facts = [['Node', `${p.label} (node ${p.node})`], ['Address', p.address || 'not given'],
       ['Bridge control', p.bridgeControl ? 'ON, the master can control its bridges' : 'off'], ['Fingerprint', grouped(p.fingerprint), true]];
     const ok = await ask({ title: `Approve node ${p.node}?`, yes: 'Approve', facts,
+      note: p.limit ? `This network's station limit (${p.limit.stations} stations) is installed on the new node too. It starts after that node's Asterisk restarts.` : '',
       text: p.replaces
         ? `This replaces the node already on your network (${p.replaces.label}). Its old key and address stop working. Approve only if you started this on that node.`
         : `${p.label} will be able to receive this network's commands. Open the Join page on the new node and read its fingerprint.`,
@@ -128,7 +132,7 @@
   async function dismiss(p) { await run({ action: 'dismiss', id: p.id }); }
   async function removeNode(m) {
     const typed = await ask({ title: `Remove ${m.label}?`, yes: 'Remove',
-      text: `The master stops talking to node ${m.node} straight away and forgets its keys. Type the node number to confirm.`, field: 'Node number' });
+      text: `The master stops talking to node ${m.node} straight away and forgets its keys. Type the node number to confirm.`, field: 'Node number', expect: String(m.node) });
     if (typed === null) return;
     await run({ action: 'remove', node: m.node, confirm: typed });
   }

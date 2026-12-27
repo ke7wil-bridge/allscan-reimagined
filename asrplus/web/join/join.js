@@ -2,6 +2,7 @@
 // Join page (a node that is not set up yet, or one that wants to leave). Server values are shown with textContent only.
 (() => {
   const $ = (id) => document.getElementById(id);
+  let limitInstalled = false;
   let busy = false;
   let previewed = '';   // the master fingerprint the administrator is asked to confirm
   const grouped = (fp) => String(fp).replace(/^SHA256:/, '').replace(/(.{4})(?=.)/g, '$1 ').replace(/^/, 'SHA256: ');
@@ -30,6 +31,7 @@
     $('join-form').hidden = member || master || Boolean(data.joining);
     $('finish-section').hidden = member || master || !data.joining;
     $('leave-section').hidden = !member;
+    limitInstalled = member && data.limitInstalled === true;
     $('j-cancel').hidden = !data.joining;
     $('join-intro').textContent = member ? 'This node already belongs to a network.'
       : master ? 'This node runs a network. Use the Nodes page to add nodes.'
@@ -63,9 +65,11 @@
     }
   });
   $('j-leave').addEventListener('click', () => {
-    if (confirm('Leave this network? ASRPlus is turned off on this node and its network settings, keys and report history are removed. ASR itself is not touched.')) {
-      act({ action: 'leave' }, () => shown({ role: 'none', joining: null }));
-    }
+    const plain = 'Leave this network? ASRPlus is turned off on this node and its network settings, keys and report history are removed. ASR itself is not touched.';
+    const withLimit = 'Leave this network? The station limit is installed on this node, so leaving also turns it off and restarts Asterisk. Any calls on this node drop for about a minute, so this is refused while a station is connected. ASRPlus is then turned off here and its network settings, keys and report history are removed. ASR itself is not touched.';
+    if (!confirm(limitInstalled ? withLimit : plain)) return;
+    const body = limitInstalled ? { action: 'leave', turnOffLimit: true } : { action: 'leave' };
+    act(body, () => shown({ role: 'none', joining: null }));
   });
   call(null).then(shown).catch((error) => say(error.message, true));
 })();

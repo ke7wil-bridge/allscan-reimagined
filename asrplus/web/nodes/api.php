@@ -36,7 +36,7 @@ if ($method === 'POST') {
     $raw = file_get_contents('php://input', false, null, 0, 8193);
     $body = is_string($raw) && strlen($raw) <= 8192 ? json_decode($raw, true) : null;
     $allowed = ['action' => 'string', 'id' => 'string', 'fingerprint' => 'string', 'code' => 'string', 'node' => 'string',
-        'confirm' => 'string', 'address' => 'string', 'label' => 'string', 'allowBridgeControl' => 'boolean', 'masterFingerprint' => 'string'];
+        'confirm' => 'string', 'address' => 'string', 'label' => 'string', 'allowBridgeControl' => 'boolean', 'masterFingerprint' => 'string', 'turnOffLimit' => 'boolean'];
     $actions = ['submit', 'approve', 'dismiss', 'remove', 'join-start', 'finish-preview', 'finish', 'leave', 'cancel-join'];
     $valid = is_array($body) && !array_is_list($body) && in_array($body['action'] ?? null, $actions, true);
     if ($valid) foreach ($body as $key => $value) if (!isset($allowed[$key]) || gettype($value) !== $allowed[$key]) $valid = false;

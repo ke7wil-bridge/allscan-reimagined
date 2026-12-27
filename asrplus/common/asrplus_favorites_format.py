@@ -51,7 +51,7 @@ def read_snapshot(ini: bytes, metadata: bytes | None, local_node: str,
             by_node = {row["node"]: row for row in result}
             if (type(order) is not list or any(type(node) is not str for node in order) or
                     len(order) != len(by_node) or set(order) != set(by_node)):
-                raise ValueError("Favorites order differs from membership; review in ASR.")
+                raise ValueError("The saved order of your Favorites does not match the list (this can happen after the list was edited outside ASR). Open Favorites in ASR and save the list once, then try again.")
             result = [by_node[node] for node in order]
         return result
     except (UnicodeError, ValueError, KeyError, TypeError) as error:

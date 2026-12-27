@@ -145,7 +145,7 @@ administrator account.
 
 If a join code names a node that is already on the network, the waiting request
 says it replaces that node. A node the master has removed can leave from its own
-Join page with **Leave this network** (the same as `sudo asrplus off --yes`).
+Join page with **Leave this network** (the same as `sudo asrplus off --yes`). If the station limit is installed on that node, the page says so and asks first: leaving then also turns the limit off and restarts Asterisk, and it is refused while a station is connected. The **Approve** dialog on the master says when the new node will get the station limit too (it starts after that node's Asterisk restarts). **Remove** stays disabled until the node number is typed.
 If a code is refused as expired and you know it is new, check the date and time
 on the node.
 

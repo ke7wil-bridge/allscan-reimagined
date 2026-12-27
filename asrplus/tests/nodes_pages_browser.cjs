@@ -37,7 +37,7 @@ const shot = async (p, name) => { if (shots) await p.evaluate(() => window.scrol
         const answer = (o, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(o) })
         if (body.action === 'submit') {
           if (body.code === 'bad') return answer({ ok: false, error: 'That join code is damaged. Copy the whole line again.' }, 409)
-          state = { ...state, pending: [{ id: 'ab12ab12ab12ab12', node: '2004', label: HOSTILE ? 'Shed <img src=x onerror=alert(1)>' : 'Shed', address: '10.0.0.4', fingerprint: FP, bridgeControl: false, minutesLeft: 58, replaces: null },
+          state = { ...state, pending: [{ id: 'ab12ab12ab12ab12', node: '2004', label: HOSTILE ? 'Shed <img src=x onerror=alert(1)>' : 'Shed', address: '10.0.0.4', fingerprint: FP, bridgeControl: false, minutesLeft: 58, replaces: null, limit: { stations: 2 } },
             { id: 'cd34cd34cd34cd34', node: '2003', label: 'Garage', address: '10.0.0.9', fingerprint: FP, bridgeControl: false, minutesLeft: 40, replaces: { label: 'Garage', address: 'garage.local' } }] }
           return answer({ ...state, message: 'Request from node 2004 received. Check the fingerprint with that node before you approve.' })
         }
@@ -76,12 +76,14 @@ const shot = async (p, name) => { if (shots) await p.evaluate(() => window.scrol
       const before = posts.length
       await p.click('#pending .nodes-row:has-text("Shed") >> text=Approve'); await p.waitForSelector('#nodes-dialog[open]')
       assert.ok((await p.textContent('#nodes-dialog-facts')).includes('10.0.0.4')); assert.ok((await p.textContent('#nodes-dialog-facts')).includes('Zm9v YmFy'), 'fingerprint in groups of 4')
+      assert.ok((await p.textContent('#nodes-dialog-text')).includes("This network's station limit (2 stations) is installed on the new node too. It starts after that node's Asterisk restarts."), 'the station limit is mentioned')
+      await shot(p, `nodes-${label}-3a-limit-note`)
       assert.strictEqual(await p.locator('#nodes-dialog-field').isHidden(), true, 'nothing to type')
       assert.strictEqual(await p.isDisabled('#nodes-dialog-yes'), true, 'Approve waits for the tick')
       await shot(p, `nodes-${label}-3-approve-dialog`)
       await p.click('#nodes-dialog-no'); await p.waitForTimeout(200); assert.strictEqual(posts.length, before, 'cancel sends nothing')
       await p.click('#pending .nodes-row:has-text("Garage") >> text=Approve'); await p.waitForSelector('#nodes-dialog[open]')
-      assert.ok((await p.textContent('#nodes-dialog-text')).includes('This replaces the node already on your network')); await shot(p, `nodes-${label}-3b-replace-dialog`)
+      assert.ok((await p.textContent('#nodes-dialog-text')).includes('This replaces the node already on your network')); assert.ok(!(await p.textContent('#nodes-dialog-text')).includes('station limit'), 'no limit line when the limit is off for that node'); await shot(p, `nodes-${label}-3b-replace-dialog`)
       await p.click('#nodes-dialog-no'); await p.waitForTimeout(150)
       // tick, approve: the shown fingerprint is what is sent; the approval code and the master fingerprint show once
       await p.click('#pending .nodes-row:has-text("Shed") >> text=Approve'); await p.waitForSelector('#nodes-dialog[open]')
@@ -94,8 +96,13 @@ const shot = async (p, name) => { if (shots) await p.evaluate(() => window.scrol
       // remove asks for the number
       await p.click('#members .nodes-row:has-text("Garage") >> text=Remove'); await p.waitForSelector('#nodes-dialog[open]')
       await shot(p, `nodes-${label}-5-remove-dialog`)
-      await p.fill('#nodes-dialog-field', '9999'); await p.click('#nodes-dialog-yes'); await p.waitForTimeout(300)
-      assert.ok((await p.textContent('#notice')).includes('Type the node number')); assert.strictEqual(await p.locator('#members .nodes-row').count(), 4)
+      assert.strictEqual(await p.isDisabled('#nodes-dialog-yes'), true, 'Remove waits for the number')
+      await p.fill('#nodes-dialog-field', '9999'); assert.strictEqual(await p.isDisabled('#nodes-dialog-yes'), true, 'a wrong number keeps it disabled')
+      const sent = posts.length; await p.click('#nodes-dialog-yes', { force: true }); await p.waitForTimeout(200)
+      assert.strictEqual(posts.length, sent, 'a disabled Remove sends nothing'); assert.strictEqual(await p.locator('#members .nodes-row').count(), 4)
+      await p.fill('#nodes-dialog-field', '2003'); assert.strictEqual(await p.isDisabled('#nodes-dialog-yes'), false, 'the right number enables it'); await p.fill('#nodes-dialog-field', '200'); assert.strictEqual(await p.isDisabled('#nodes-dialog-yes'), true)
+      await shot(p, `nodes-${label}-5b-remove-disabled`)
+      await p.click('#nodes-dialog-no'); await p.waitForTimeout(150)
       await p.click('#members .nodes-row:has-text("Garage") >> text=Remove'); await p.waitForSelector('#nodes-dialog[open]')
       await p.fill('#nodes-dialog-field', '2003'); await p.click('#nodes-dialog-yes'); await p.waitForTimeout(300)
       assert.strictEqual(await p.locator('#members .nodes-row').count(), 3)
@@ -142,9 +149,17 @@ const shot = async (p, name) => { if (shots) await p.evaluate(() => window.scrol
       assert.deepStrictEqual(jposts.at(-1), { action: 'finish', code: 'ASRPLUS-OK-1:xyz', masterFingerprint: FP2 })
       assert.ok((await p.textContent('#notice')).includes('ready')); assert.strictEqual(await p.inputValue('#j-approval'), '')
       assert.strictEqual(await p.locator('#leave-section').isVisible(), true)
-      // a member whose master removed it can leave from here
-      p.on('dialog', d => d.accept()); await p.click('#j-leave'); await p.waitForTimeout(300)
-      assert.deepStrictEqual(jposts.at(-1), { action: 'leave' }); assert.strictEqual(await p.locator('#join-form').isVisible(), true); assert.strictEqual(await p.locator('#leave-section').isHidden(), true)
+      // with the station limit installed: its own wording, refused first time round, then sent with the flag after a yes
+      jstate = { ok: true, role: 'member', limitInstalled: true }; await p.reload(); await p.waitForSelector('#j-leave', { state: 'visible' })
+      const asked = []; let answerYes = false; p.on('dialog', d => { asked.push(d.message()); answerYes ? d.accept() : d.dismiss() })
+      const sentBefore = jposts.length; await p.click('#j-leave'); await p.waitForTimeout(200)
+      assert.ok(/station limit/.test(asked[0]) && /restarts Asterisk/.test(asked[0]) && !/sudo/.test(asked[0]), asked[0]); assert.strictEqual(jposts.length, sentBefore, 'No sends nothing')
+      answerYes = true; await p.click('#j-leave'); await p.waitForTimeout(300)
+      assert.deepStrictEqual(jposts.at(-1), { action: 'leave', turnOffLimit: true }); assert.strictEqual(await p.locator('#join-form').isVisible(), true)
+      // a member without the limit leaves with the plain question
+      jstate = { ok: true, role: 'member' }; await p.reload(); await p.waitForSelector('#j-leave', { state: 'visible' }); asked.length = 0
+      await p.click('#j-leave'); await p.waitForTimeout(300)
+      assert.ok(!/station limit/.test(asked[0])); assert.deepStrictEqual(jposts.at(-1), { action: 'leave' }); assert.strictEqual(await p.locator('#join-form').isVisible(), true); assert.strictEqual(await p.locator('#leave-section').isHidden(), true)
       assert.strictEqual(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
       await shot(p, `join-${label}-3-done`)
       assert.deepStrictEqual(errors, []); await p.close(); await ctx.close()
