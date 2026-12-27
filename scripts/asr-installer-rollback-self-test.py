@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import runpy
 from pathlib import Path
 import shutil
@@ -1262,6 +1263,97 @@ def exercise_reapply_kick_admin_guard(scripts_dir: Path) -> None:
         assert (dest / "asr_kick_admin.py").is_file()
 
 
+# Scripts asr-reapply.sh installs without an existence guard. Each ships in v1.0.0-rc.1, the oldest
+# rollback target; a new unguarded script fails the test until it is guarded or shown to be in rc.1.
+REAPPLY_UNGUARDED_RC1_SCRIPTS = set("""
+    asr-apache-listeners.py asr-asl-ban.py asr-asterisk-read.sh asr-bridge-audio-telemetry.py
+    asr-bridge-clients.php asr-bridge-control.py asr-bridge-lifecycle.py
+    asr-connect-announcements.py asr-dmr-network-migrate.py asr-dmr-standalone-admin-adapter.py
+    asr-echolink-session-identity.py asr-favorites-manager.py asr-favorites-permissions.sh
+    asr-favorites-update.py asr-friendly-names.php asr-frontend-lock.py asr-global-ban.py
+    asr-install-preflight.py asr-m17-bridge-control.py asr-m17-usrp-connector.py
+    asr-managed-dmr-net-control.py asr-manager-perms.sh asr-migrate-tgif-environment.py
+    asr-net-bridge-mode-control.py asr-node-diagnostics.py asr-nxdn-bridge-control.py
+    asr-p25-bridge-control.py asr-patch-allscan-index.py asr-patch-connected-clients.py
+    asr-patch-html-nullability.py asr-post-reboot-health.py asr-protected-config-metadata.py
+    asr-release-check.py asr-rollback.py asr-standalone-admin.py asr-standard-bridge-repair.py
+    asr-startup-bridge-summary.py asr-systemd-timers.py asr-tgif-user-session.py
+    asr-timer-control.py asr-updater.py asr-version-drift.py asr-ysf-bridge-control.py
+    asr-zello-session-patch.py asr_bridge_status.py bridge-relays systemd
+""".split())
+
+
+def exercise_reapply_reboot_helper_guard(scripts_dir: Path) -> None:
+    """Rollback reapply must not fail on an older tree without asr-reboot-helper.sh (rc.1.1 -> rc.1)."""
+    reapply = (scripts_dir / "asr-reapply.sh").read_text(encoding="utf-8")
+    marker = '"$MASTER_DIR/scripts/asr-reboot-helper.sh"'
+    start = reapply.index('if [ -f ' + marker)
+    end = reapply.index("\nfi", start) + 3
+    block = reapply[start:end].replace("-o root -g root ", "")
+    assert reapply.count(marker) == 2, "unguarded asr-reboot-helper.sh install"
+    integrity = (scripts_dir / "asr-integrity-check.sh").read_text(encoding="utf-8")
+    assert '[ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]' in integrity, "unguarded reboot helper comparison"
+    # The newer integrity check stays installed after a rollback. It must not ask the older release
+    # for a helper it lacks, or the repair timer rebuilds /asr on every run.
+    check_start = integrity.index('if [ -f ' + marker + " ]; then\n")
+    check = integrity[check_start:integrity.index("\nfi", check_start) + 3]
+    outside = integrity.replace(check, "").replace(
+        "files_match " + marker + " \\\n    /usr/local/sbin/allscan-reimagined-reboot", ""
+    )
+    assert "/usr/local/sbin/allscan-reimagined-reboot" not in outside, "unguarded reboot helper check"
+    with tempfile.TemporaryDirectory(prefix="asr-reboot-check.") as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        sudoers = root / "sudoers"
+        helper = root / "reboot"
+        script = check.replace("/etc/sudoers.d/allscan-reimagined", str(sudoers)).replace(
+            "[ -x /usr/local/sbin/allscan-reimagined-reboot ]", f"[ -x {helper} ]"
+        )
+
+        def needs_reapply() -> str:
+            return subprocess.run(
+                ["bash", "-euc", f'needs_reapply=0\n{script}\nprintf %s "$needs_reapply"'],
+                env={**os.environ, "MASTER_DIR": str(root), "WEB_GROUP": "www-data"},
+                check=True, capture_output=True, text=True,
+            ).stdout
+
+        assert needs_reapply() == "0", "older release asked for the reboot helper"
+        (root / "scripts/asr-reboot-helper.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        assert needs_reapply() == "1", "missing reboot helper not repaired"
+        helper.write_text("#!/bin/sh\n", encoding="utf-8")
+        helper.chmod(0o755)
+        assert needs_reapply() == "1", "missing reboot permission not repaired"
+        sudoers.write_text(
+            "www-data ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now\n", encoding="utf-8"
+        )
+        assert needs_reapply() == "0"
+    with tempfile.TemporaryDirectory(prefix="asr-reboot-guard.") as tmp:
+        root = Path(tmp)
+        master = root / "master"
+        (master / "scripts").mkdir(parents=True)
+        dest = root / "sbin"
+        dest.mkdir()
+        block = block.replace("/usr/local/sbin", str(dest))
+        env = {**os.environ, "MASTER_DIR": str(master)}
+        # rc.1 style tree: file absent, must succeed and install nothing.
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert not (dest / "allscan-reimagined-reboot").exists()
+        # Newer tree: file present, must be installed.
+        (master / "scripts/asr-reboot-helper.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert (dest / "allscan-reimagined-reboot").is_file()
+        # Rolling back to a tree without it removes the newer helper.
+        (master / "scripts/asr-reboot-helper.sh").unlink()
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert not (dest / "allscan-reimagined-reboot").exists()
+    # The next one: any script reapply installs unguarded must exist in the oldest rollback target (rc.1).
+    baseline = REAPPLY_UNGUARDED_RC1_SCRIPTS
+    names = set(re.findall(r'\$MASTER_DIR/scripts/([A-Za-z0-9_.-]+)', reapply))
+    guarded = set(re.findall(r'if \[ -f "\$MASTER_DIR/scripts/([A-Za-z0-9_.-]+)"', reapply))
+    missing = sorted(names - guarded - baseline)
+    assert not missing, f"reapply installs scripts the rc.1 rollback target lacks, unguarded: {missing}"
+
+
 def self_test(*, model_only: bool = False) -> None:
     if not model_only:
         script_path = Path(__file__).resolve()
@@ -1290,6 +1382,7 @@ def self_test(*, model_only: bool = False) -> None:
         exercise_official_stock_upgrade_recovery(installer, scripts_dir)
         exercise_zello_installed_layout(scripts_dir)
         exercise_reapply_kick_admin_guard(scripts_dir)
+        exercise_reapply_reboot_helper_guard(scripts_dir)
         exercise_zello_external_runtime(scripts_dir)
         assert_lifecycle_reapply_contract(
             scripts_dir / "asr-reapply.sh",

@@ -247,6 +247,12 @@ stage_asr_web() {
   # same canonical file rather than preserving a stale independent copy.
   rm -f -- "$stage/bridge-live.json"
   ln -s "$STOCK_ALLSCAN_DIR/bridge-live.json" "$stage/bridge-live.json"
+  # ASRPlus pages live outside /asr behind this one exact link. Without it every
+  # rebuild, including an automatic repair, would turn them into 404s.
+  if [ -L "$ASR_WEB_DIR/asrplus" ] && [ ! -e "$stage/asrplus" ] \
+    && [ "$(readlink "$ASR_WEB_DIR/asrplus")" = "$WEB_ROOT/asrplus" ]; then
+    ln -s "$WEB_ROOT/asrplus" "$stage/asrplus"
+  fi
   backend_version=$(sed -n 's/^\$AllScanVersion = "\([^"]*\)";.*/\1/p' \
     "$STOCK_ALLSCAN_DIR/include/common.php" | head -1)
   compat_dir="$MASTER_DIR/compat/allscan-${backend_version:-unknown}"
@@ -365,7 +371,14 @@ fi
 
 install -o root -g root -m 755 "$MASTER_DIR/bin/allscan_wt_clients.sh" /usr/local/bin/allscan_wt_clients.sh
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-asterisk-read.sh" /usr/local/sbin/allscan-reimagined-asterisk-read
-install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-reboot-helper.sh" /usr/local/sbin/allscan-reimagined-reboot
+# Rollback runs this newer reapply against an older release tree that predates
+# the reboot helper (rc.1.1 -> rc.1); install only what that tree ships.
+if [ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]; then
+  install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-reboot-helper.sh" /usr/local/sbin/allscan-reimagined-reboot
+else
+  # Do not leave the older release with the newer release's helper.
+  rm -f /usr/local/sbin/allscan-reimagined-reboot
+fi
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-friendly-names.php" /usr/local/sbin/allscan-reimagined-friendly-names
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-bridge-clients.php" /usr/local/sbin/allscan-reimagined-bridge-clients
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-manager-perms.sh" /usr/local/sbin/allscan-reimagined-manager-perms
