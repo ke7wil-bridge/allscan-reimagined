@@ -65,7 +65,12 @@ getent group "$WEB_GROUP" >/dev/null 2>&1 || exit 1
   && [ "$(stat -c '%U:%G:%a:%h' /usr/local/sbin/allscan-reimagined-asterisk-read 2>/dev/null)" = "root:root:755:1" ] \
   || needs_reapply=1
 [ -x /usr/local/sbin/allscan-reimagined-bridge-control ] || needs_reapply=1
-[[ -x /usr/local/sbin/allscan-reimagined-reboot ]] || needs_reapply=1
+# After a rollback this newer check can guard an older release without the reboot
+# helper. Its reapply cannot install one, so asking for it would rebuild /asr forever.
+if [ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]; then
+  [ -x /usr/local/sbin/allscan-reimagined-reboot ] || needs_reapply=1
+  grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
+fi
 if [ -f "$MASTER_DIR/scripts/asr_bridge_status.py" ]; then
   [ -x /usr/local/sbin/allscan-reimagined-standard-bridge-status ] || needs_reapply=1
   [ -r /usr/local/sbin/asr_bridge_status.py ] || needs_reapply=1
@@ -126,7 +131,6 @@ grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-br
 grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle status" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
 grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle queue-deletion" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
 grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asterisk-read" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
-grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
 grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-tgif-user-session status node" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
 grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-favorites-manager *" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
 grep -Fqx "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-timer-control *" /etc/sudoers.d/allscan-reimagined 2>/dev/null || needs_reapply=1
@@ -206,7 +210,7 @@ if [ "$needs_reapply" -eq 0 ]; then
   files_match "$MASTER_DIR/scripts/asr-asterisk-read.sh" \
     /usr/local/sbin/allscan-reimagined-asterisk-read || needs_reapply=1
 fi
-if [ "$needs_reapply" -eq 0 ]; then
+if [ "$needs_reapply" -eq 0 ] && [ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]; then
   files_match "$MASTER_DIR/scripts/asr-reboot-helper.sh" \
     /usr/local/sbin/allscan-reimagined-reboot || needs_reapply=1
 fi
