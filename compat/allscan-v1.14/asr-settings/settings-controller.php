@@ -2123,6 +2123,191 @@ function asrSettingsSoleNetDmr($bridges) {
         && (string)($net[0]['node'] ?? '') === '1999';
 }
 
+/**
+ * DMR server lists shown in Add Bridge (#877), checked 2026-12-27. Lists go out of date, so the form always offers
+ * "Other / enter my own". Sources:
+ * FreeDMR https://www.freedmr.uk/index.php/freedmr-hosts/ ; System X https://freestar.network/systemx-dmr/ ;
+ * AmComm https://wiki.amcomm.network/en/servers (passwords from the Pi-Star DMR_Hosts.txt file) ;
+ * ADN https://adn.systems/ (43 servers, hosts from the Pi-Star DMR_Hosts.txt file) ;
+ * DMR+ IPSC2: the Pi-Star DMR_Hosts.txt file, NOT a list published by DMR+ itself.
+ * Passwords are the networks' published public passwords. TGIF has no published list and none is
+ * invented. VKDMR: its hotspot guide (https://barc.org.au/assets/dmr/VKDMR%20Hotspot%20Setup%20v1.4.pdf) points hotspots to
+ * hot.vkdmr.com; the port and the public password come from the Pi-Star DMR_Hosts.txt file (same address as "DMR+_IPSC2-Australia-DMO"). No BrandMeister server may ever be listed (the self-test checks this).
+ */
+function asrSettingsDmrServerCatalog() {
+	return array(
+		'freedmr' => array(
+			array('label' => 'Australia 3', 'host' => 'hot.vkfreedmr.org', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Australia OZ DMR', 'host' => 'australia.oz-dmr.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Australia VK44', 'host' => 'srv-dmr1.vk44.net', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Brasil', 'host' => 'freedmr.network365.com.br', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Bulgaria', 'host' => 'fdmrbg.ddns.net', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'EU', 'host' => 'freedmreu.gb7fr.org.uk', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'France', 'host' => 'alpes-grenoble.ovh', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Germany', 'host' => '178.254.30.151', 'port' => 62031, 'password' => 'passw0rd'), // NOSONAR public master server address
+			array('label' => 'Greece', 'host' => 'dmr.freedmr.gr', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Italy', 'host' => 'hotspots.freedmr.it', 'port' => 62031, 'password' => 'PASSWORD'),
+			array('label' => 'Italy Calabria', 'host' => 'freedmr.italynetwork.org', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Italy Sicily 1', 'host' => 'freedmrsicily1.duckdns.org', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Macedonia', 'host' => 'free.dmr.net.mk', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Maroc', 'host' => 'free.dmr-maroc.com', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Mexico', 'host' => 'freedmr.xe1e.net', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'New Zealand', 'host' => 'freedmr.dvnz.nz', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Nicaragua', 'host' => 'bridge.gremnic.org', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Norway', 'host' => 'norway.freedmr.no', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Reunion Island', 'host' => 'vmi946983.contaboserver.net', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Sardinia', 'host' => 'freedmr-sardegna.ns0.it', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Sweden', 'host' => '2401.freedmrsweden.se', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Turkey', 'host' => 'dashboard.tracadana.org.tr', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'United Kingdom', 'host' => 'hotspot.uk.freedmr.link', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'United Kingdom CYMRU', 'host' => 'cy.freedmr.cymru', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'United Kingdom OZ DMR', 'host' => 'england.oz-dmr.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'United Kingdom Scotland', 'host' => 'freedmr.m0xfn.radio', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA Central', 'host' => 'usacentral.ddns.net', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA Florida', 'host' => 'freedmr.dvswitch.org', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA Los Angeles', 'host' => 'socal-freedmr.ddns.net', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA New England', 'host' => '155.138.154.33', 'port' => 62031, 'password' => 'passw0rd'), // NOSONAR public master server address
+			array('label' => 'USA San Francisco', 'host' => 'us-sf.freedmr.cc', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA South East', 'host' => 'usasoutheast.net', 'port' => 62031, 'password' => 'passw0rd'),
+		),
+		'vkdmr' => array(
+			array('label' => 'Hotspots (hot.vkdmr.com)', 'host' => 'hot.vkdmr.com', 'port' => 55555, 'password' => 'PASSWORD'),
+		),
+		'dmrplus' => array(
+			array('label' => 'Australia', 'host' => '43.245.72.66', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Australia (DMO)', 'host' => '43.245.72.67', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Australia (VKDMR, HAMNET)', 'host' => '44.136.160.146', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Austria', 'host' => '89.185.97.36', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Austria (DMO)', 'host' => '89.185.97.34', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Austria (M-Link)', 'host' => '89.185.97.38', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Brazil', 'host' => '191.252.103.40', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Bulgaria', 'host' => '77.85.192.92', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Bulgaria (hotspots)', 'host' => '185.80.0.40', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Canada (MOTOTRBO, HAMNET)', 'host' => '44.31.14.13', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Canada (repeaters, HAMNET)', 'host' => '44.31.14.12', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Central America', 'host' => '194.164.167.181', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Denmark', 'host' => '77.243.53.206', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'France (France 3)', 'host' => '135.125.205.227', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (DB0FEU)', 'host' => '80.152.206.180', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (DMR DL)', 'host' => '5.28.41.138', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (hotspots)', 'host' => '91.132.144.235', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (North)', 'host' => '176.10.105.252', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (repeaters)', 'host' => '152.89.107.65', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Greece (DMO 2)', 'host' => '62.38.92.101', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Greece (DMO)', 'host' => '159.173.142.247', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Greece (repeaters)', 'host' => '195.251.201.214', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Italy (Digital Italia)', 'host' => '145.239.75.155', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Mexico', 'host' => '167.88.169.17', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Moldova', 'host' => '91.211.48.135', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Netherlands', 'host' => '185.94.244.38', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Netherlands (HAMNET)', 'host' => '44.52.120.20', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'New Zealand', 'host' => '125.236.213.71', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'New Zealand (HAMNET)', 'host' => '44.136.160.151', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'New Zealand (hotspots)', 'host' => '182.255.91.35', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Poland', 'host' => '88.220.250.55', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Portugal', 'host' => '164.68.117.231', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (CLAND)', 'host' => '209.225.101.170', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (DMR Gateway)', 'host' => '183.98.162.13', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (DOMREP)', 'host' => '172.105.158.111', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (HamCloud)', 'host' => '137.226.79.122', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Romania', 'host' => '82.79.68.4', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'South Korea', 'host' => '112.169.124.96', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain', 'host' => '117.55.230.159', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (Andalucía)', 'host' => '57.131.25.19', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (Catalonia)', 'host' => '212.227.84.193', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (EA3)', 'host' => '80.211.132.91', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (EA4)', 'host' => '80.211.226.37', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (EA5)', 'host' => '212.227.87.198', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (hotspots)', 'host' => '212.237.3.141', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Sweden', 'host' => '46.59.68.211', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Switzerland', 'host' => '195.225.116.246', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Switzerland (DMO)', 'host' => '195.225.116.251', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'United Kingdom', 'host' => '172.237.116.153', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Uruguay', 'host' => '113.20.7.188', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA', 'host' => '62.146.230.148', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (AmComm)', 'host' => '45.33.17.82', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Chicago)', 'host' => '207.148.14.103', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Illinois)', 'host' => '74.91.115.138', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Minnesota)', 'host' => '173.20.7.139', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (New England)', 'host' => '45.76.167.203', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (New York)', 'host' => '192.241.175.221', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Ozarks)', 'host' => '45.33.126.247', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Texas)', 'host' => '155.138.244.37', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+		),
+		'systemx' => array(
+			array('label' => 'Europe', 'host' => 'europe.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Greece', 'host' => 'gr.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Mexico', 'host' => 'mx.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'New Zealand', 'host' => 'nzdmr.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Spain', 'host' => 'es.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'United Kingdom (CQ-UK)', 'host' => 'dmr.cq-uk.uk', 'port' => 62031, 'password' => 'cqukdmr'),
+			array('label' => 'United Kingdom (England, Apollo)', 'host' => 'apollo.dmr.uk.pe', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'United Kingdom (London)', 'host' => 'dmr.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA (California)', 'host' => 'california.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA (Ohio)', 'host' => 'digital.irn.radio', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA (Silicon Valley)', 'host' => 'usa.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
+		),
+		'amcomm' => array(
+			array('label' => 'USA — Alabama (3101)', 'host' => '3101.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Alabama Hotspot (31011)', 'host' => '31011.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Arkansas (31051)', 'host' => '31051.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Atlanta (3102)', 'host' => '3102.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Chicago (3103)', 'host' => '3103.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Dallas (3104)', 'host' => '3104.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Los Angeles CA (3105)', 'host' => '3105.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Miami FL (3106)', 'host' => '3106.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — New Jersey (3108)', 'host' => '3108.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Seattle (31010)', 'host' => '31010.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+			array('label' => 'USA — Washington DC (3109)', 'host' => '3109.amcomm.network', 'port' => 62031, 'password' => 'Passw0rd'),
+		),
+		'adn' => array(
+			array('label' => 'Andorra (2131)', 'host' => '2131.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Belgium (2061)', 'host' => '2061.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Brazil (7241)', 'host' => '7241.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Bulgaria (2841)', 'host' => '2841.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Bulgaria (2842)', 'host' => '2842.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Chile (7301)', 'host' => '7301.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Chile (7302)', 'host' => '7302.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Colombia (7321)', 'host' => '7321.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Costa Rica (7121)', 'host' => '7121.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Cuba (3681)', 'host' => '3681.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Dominican Republic (3701)', 'host' => '3701.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Ecuador (7401)', 'host' => '7401.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'El Salvador (7061)', 'host' => '7061.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Estonia (2481)', 'host' => '2481.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'France Digital (2082)', 'host' => '2082.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'France Francophonie (2081)', 'host' => '2081.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'France Limousin (2087)', 'host' => '2087.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Greece (2021)', 'host' => '2021.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Greece Hellas Node (2022)', 'host' => '2022.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Italy (2221)', 'host' => '2221.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Italy Multi Net (2224)', 'host' => '2224.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Italy Sardinia (2223)', 'host' => '2223.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Italy Sud (2222)', 'host' => '2222.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Macedonia (2941)', 'host' => '2941.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Mexico (3341)', 'host' => '3341.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Morocco (6041)', 'host' => '6041.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Nicaragua (7101)', 'host' => '7101.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Panama (7141)', 'host' => '7141.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Poland (2601)', 'host' => '2601.adn.systems', 'port' => 55580, 'password' => 'passw0rd'),
+			array('label' => 'Portugal (2681)', 'host' => '2681.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Reunion (6471)', 'host' => '6471.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Spain (2141)', 'host' => '2141.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Spain (2142)', 'host' => '2142.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Switzerland (2280)', 'host' => '2280.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Switzerland (2281)', 'host' => '2281.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Switzerland (2283)', 'host' => '2283.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Thailand (5201)', 'host' => '5201.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Turkey (2861)', 'host' => '2861.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA Central (3103)', 'host' => '3103.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA East (3102)', 'host' => '3102.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA South (3104)', 'host' => '3104.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA West (3105)', 'host' => '3105.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Venezuela (7341)', 'host' => '7341.adn.systems', 'port' => 62031, 'password' => 'passw0rd'),
+		),
+	);
+}
+
 function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
 	$error = '';
 	$existing = [];
@@ -4533,13 +4718,14 @@ if($asrTimerSelected !== '') {
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-digital-label>DMR ID</span><input form="asrBridgeSetupControls" data-bridge-setup-digital-id type="number" min="1" max="9999999" placeholder="1234567" value="<?php echo $setupDmrIdDefault > 0 ? (int)$setupDmrIdDefault : ''; ?>"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-destination-label>Talkgroup</span><input form="asrBridgeSetupControls" data-bridge-setup-destination type="text" inputmode="numeric" pattern="[0-9]+" maxlength="8" placeholder="64189"></label>
 				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-tgif-auth hidden><span>TGIF DMR Connection</span><select form="asrBridgeSetupControls" data-bridge-setup-tgif-auth-mode><option value="secured">Secured (recommended; hotspot key)</option><option value="legacy">Legacy (limited; shared password)</option></select><small>Use Secured for normal operation, secure-only talkgroups, and TGIF static talkgroups. Sign in at tgif.network, open your callsign menu → User Security, and copy the key for your DMR ID. This is not your TGIF website password or a Static TG API token.</small></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-tgif-auth hidden><span>TGIF Hotspot ESSID <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-essid type="number" min="1" max="99" placeholder="Automatic"><small>For seven-digit subscriber IDs only. Six-digit repeater IDs are used unchanged and must not have an ESSID. Each bridge on this node needs its own ESSID; 99 is the common choice for a Standard Bridge.</small></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-tgif-auth data-bridge-setup-essid-field hidden><span data-bridge-setup-essid-label>TGIF Hotspot ESSID <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-essid type="number" min="1" max="99" placeholder="Automatic" style="min-width:7.5em"><small data-bridge-setup-essid-help>For seven-digit subscriber IDs only. Six-digit repeater IDs are used unchanged and must not have an ESSID. Each bridge on this node needs its own ESSID; 99 is the common choice for a Standard Bridge.</small></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Timeslot</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-timeslot><option value="2">TS2</option><option value="1">TS1</option></select></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>DMR → ASL Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-to-asl-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span data-bridge-setup-key-label>TGIF Hotspot Security Key <small>(not the website password)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small data-bridge-setup-key-note>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
-				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-dmr-options-field hidden><span>Network Options <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-options type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="TS2=91;DIAL=0"><small>KEY=VALUE pairs separated by semicolons, sent to the master after login (FreeDMR, DMR+ and similar masters). Leave blank if the network does not use options.</small></label>
+				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-keep-tg-field hidden><span><input form="asrBridgeSetupControls" type="checkbox" data-bridge-setup-keep-tg> Keep my talkgroup connected</span><small data-bridge-setup-keep-tg-help>Stays joined to the talkgroup above even when nobody is talking. This fills Network Options with the talkgroup for you (for example TS2=91;). You can still edit that box.</small></label>
+				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-dmr-options-field hidden><span>Network Options <small>(Advanced, optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-options type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="TS2=91;DIAL=0"><small data-bridge-setup-dmr-options-help>KEY=VALUE pairs separated by semicolons, sent to the master after login (FreeDMR, DMR+ and similar masters). Leave blank if the network does not use options.</small></label>
 				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key or Install Command</span><input form="asrBridgeSetupControls" data-bridge-setup-beacon-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>In QSO One, open your room → Linked systems → AllStar. Copy command #1 (Install the Beacon link program), or copy your authorized link key. Paste it here; ASR masks it, extracts only the key, and clears it when submitted. Leave blank for adoption or resuming activation. Check Setup never sends the key.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Username</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel. Do not use an account active in another Zello client or bridge.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Password</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
@@ -4547,6 +4733,7 @@ if($asrTimerSelected !== '') {
 				<label data-bridge-setup-zello hidden><span>Developer Issuer</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-issuer type="text" maxlength="160"></label>
 				<label data-bridge-setup-zello hidden><span>WebSocket Endpoint</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-ws-endpoint type="url" maxlength="253" value="wss://zello.io/ws"></label>
 				<label data-bridge-setup-zello hidden><span>Developer Private Key (PEM)</span><textarea form="asrBridgeSetupControls" data-bridge-setup-zello-private-key rows="5" maxlength="16384" autocomplete="off"></textarea></label>
+				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-server-field hidden><span>Server</span><select form="asrBridgeSetupControls" data-bridge-setup-server></select><small>Pick the server closest to you. Its address, port and public password fill in below. Choose Other to type your own. This list is the network's own published list of servers.</small></label>
 				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-network><span>Server / Host (Advanced)</span><input form="asrBridgeSetupControls" data-bridge-setup-host type="text" maxlength="253" placeholder="127.0.0.1"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-network><span>Port (Advanced)</span><input form="asrBridgeSetupControls" data-bridge-setup-port type="number" min="1" max="65535" value="17000"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-module-field><span data-bridge-setup-module-label>Module</span><input form="asrBridgeSetupControls" data-bridge-setup-module type="text" maxlength="1" value="A"></label>
@@ -4897,6 +5084,29 @@ if($asrTimerSelected !== '') {
 	var setupId = setupFields.setupBridgeId;
 	var setupTitle = setupFields.setupTitle;
 	var setupDmrNetwork = document.querySelector('[data-bridge-setup-dmr-network]');
+	var dmrServerCatalog = <?php echo json_encode(asrSettingsDmrServerCatalog(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); ?>;
+	var dmrOptionDefaults = {dmrplus: 'StartRef=4000;RelinkTime=15;UserLink=1;', vkdmr: 'StartRef=4000;RelinkTime=15;UserLink=1;'};
+	// A value ASR filled in is replaced when the network or server changes; a value the user typed never is.
+	function dmrServersFor(network, isDmr, path) { return isDmr && path === 'standard' ? (dmrServerCatalog[network] || []) : []; }
+	function refreshKeepTg() {
+		var box = document.querySelector('[data-bridge-setup-keep-tg]');
+		var help = document.querySelector('[data-bridge-setup-keep-tg-help]');
+		var options = setupFields.setupDmrOptions;
+		if(!box || !options) return;
+		if(!help.dataset.plain) help.dataset.plain = help.textContent;
+		help.textContent = help.dataset.plain;
+		var auto = options.dataset.keepAuto || '';
+		if(!box.checked) { if(auto !== '' && options.value === auto) { options.value = ''; options.dataset.auto = ''; } options.dataset.keepAuto = ''; return; }
+		var tg = parseInt(setupFields.setupDestination ? setupFields.setupDestination.value : '', 10);
+		var slot = parseInt(setupFields.setupDmrTimeslot ? setupFields.setupDmrTimeslot.value : '', 10) === 1 ? 1 : 2;
+		var wanted = tg > 0 ? 'TS' + slot + '=' + tg + ';' : '';
+		if(options.value === '' || options.value === auto) { options.value = wanted; options.dataset.auto = wanted; options.dataset.keepAuto = wanted; }
+		else help.textContent = 'Network Options already has your own text, so it was left alone. Add ' + (wanted || 'TS2=<talkgroup>;') + ' there yourself if you want it.';
+	}
+	function autoSet(input, value) {
+		if(!input) return;
+		if(input.value === '' || input.value === (input.dataset.auto || '')) { input.value = value; input.dataset.auto = value; }
+	}
 	var setupTgifAuthMode = setupFields.setupTgifAuthMode;
 	var setupPlanDigest = '';
 	var beaconPreview = null;
@@ -5784,8 +5994,8 @@ if($asrTimerSelected !== '') {
 		var dmrNetworkName = setupDmrNetwork && setupDmrNetwork.selectedIndex >= 0 ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text : 'DMR';
 		var keyLabel = document.querySelector('[data-bridge-setup-key-label]');
 		var keyNote = document.querySelector('[data-bridge-setup-key-note]');
-		if(keyLabel) keyLabel.innerHTML = dmrNetwork === 'tgif' ? 'TGIF Hotspot Security Key <small>(not the website password)</small>' : 'Hotspot / Master Password <small>(' + (['freedmr','dmrplus'].indexOf(dmrNetwork) !== -1 ? 'blank uses the network default' : 'required') + ')</small>';
-		if(keyNote) keyNote.textContent = dmrNetwork === 'tgif' ? 'Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : 'The password ' + dmrNetworkName + ' expects from a hotspot with this DMR ID. ASR stores it on the node as a protected credential and does not show it on the dashboard.';
+		if(keyLabel) keyLabel.innerHTML = dmrNetwork === 'tgif' ? 'TGIF Hotspot Security Key <small>(not the website password)</small>' : (dmrServersFor(dmrNetwork, isDmr, path).length ? 'Network Password <small>(the network\'s public password; fills in when you pick a server)</small>' : 'Hotspot / Master Password <small>(required)</small>');
+		if(keyNote) keyNote.textContent = dmrNetwork === 'tgif' ? 'Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : (dmrServersFor(dmrNetwork, isDmr, path).length ? 'This is ' + dmrNetworkName + '\'s own published password for hotspots, not a personal one. It fills in when you pick a server. Change it only if the network\'s admin gave you a different one. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : 'The password ' + dmrNetworkName + ' gave you for a hotspot with this DMR ID. ASR stores it on the node as a protected credential and does not show it on the dashboard.');
 		document.querySelectorAll('[data-bridge-setup-dmr-options-field]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard' && dmrNetwork !== 'tgif'); });
 		document.querySelectorAll('[data-bridge-setup-direct-dmr]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard'); });
 		document.querySelectorAll('[data-bridge-setup-dmr-username-field]').forEach(function(field) { field.hidden = !isDmr || dmrNetwork === 'tgif'; });
@@ -5809,8 +6019,54 @@ if($asrTimerSelected !== '') {
 		if(destinationLabel) destinationLabel.textContent = isDmr ? (dmrNetwork === 'tgif' ? 'TGIF Talkgroup' : 'Talkgroup') : 'Destination / Reflector';
 		if(setupPreview) setupPreview.textContent = 'Check Setup'; if(setupInstall) { setupInstall.textContent = 'Install Bridge'; setupInstall.hidden = true; }
 		if(setupFields.setupHost) setupFields.setupHost.placeholder = isDmr && dmrNetwork !== 'tgif' ? 'Required: network master hostname' : selected.host;
-		if(setupFields.setupPort) setupFields.setupPort.value = isDmr && dmrNetwork === 'dmrplus' ? '55555' : selected.port;
+		if(setupFields.setupPort) setupFields.setupPort.value = isDmr && (dmrNetwork === 'dmrplus' || dmrNetwork === 'vkdmr') ? '55555' : selected.port;
 		if(setupFields.setupDestination) setupFields.setupDestination.value = selected.destination;
+		// ESSID box for every DMR network: blank uses ASR's number for the network; a Net Bridge starts 20 higher so it never matches a Standard bridge of the same network.
+		var essidDefaults = {freedmr: 11, dmrplus: 12, systemx: 13, amcomm: 14, vkdmr: 15, custom: 16};
+		var essidField = document.querySelector('[data-bridge-setup-essid-field]');
+		if(essidField && setupFields.setupTgifEssid) {
+			var essidNetwork = isDmr && dmrNetwork !== 'tgif';
+			essidField.hidden = !isDmr;
+			var essidLabel = document.querySelector('[data-bridge-setup-essid-label]');
+			var essidHelp = document.querySelector('[data-bridge-setup-essid-help]');
+			if(essidHelp && !essidHelp.dataset.plain) essidHelp.dataset.plain = essidHelp.textContent;
+			if(essidLabel) essidLabel.innerHTML = essidNetwork ? 'Hotspot ESSID <small>(optional)</small>' : 'TGIF Hotspot ESSID <small>(optional)</small>';
+			if(essidHelp) essidHelp.textContent = essidNetwork ? 'For seven-digit DMR IDs only. Leave it as it is unless you know you need a different one. Each login to a network needs its own number: ASR uses 11 to 16 for Standard bridges, and a Net Bridge starts 20 higher (31 to 36).' : essidHelp.dataset.plain;
+			var essidDefault = essidNetwork && essidDefaults[dmrNetwork] && String(setupFields.setupDigitalId ? setupFields.setupDigitalId.value : '').replace(/\D/g, '').length === 7 && path === 'net' ? String(essidDefaults[dmrNetwork] + 20) : '';
+			autoSet(setupFields.setupTgifEssid, essidDefault);
+		}
+		// #877: server list, public password and option defaults for the chosen DMR network.
+		var serverField = document.querySelector('[data-bridge-setup-server-field]');
+		var serverSelect = document.querySelector('[data-bridge-setup-server]');
+		var serverList = dmrServersFor(dmrNetwork, isDmr, path);
+		if(serverField && serverSelect) {
+			serverField.hidden = serverList.length === 0;
+			var listKey = serverList.length ? dmrNetwork : '';
+			if(serverSelect.dataset.network !== listKey) {
+				serverSelect.dataset.network = listKey;
+				serverSelect.innerHTML = '';
+				if(serverList.length) {
+					var choices = [['', 'Choose a server…']].concat(serverList.map(function(entry, index) { return [String(index), entry.label + ' — ' + entry.host]; })).concat([['other', 'Other / enter my own']]);
+					choices.forEach(function(choice) { var option = document.createElement('option'); option.value = choice[0]; option.textContent = choice[1]; serverSelect.appendChild(option); });
+				}
+				autoSet(setupFields.setupHost, '');
+				autoSet(setupFields.setupTgifPassword, '');
+			}
+		}
+		var optionsDefault = isDmr && path === 'standard' ? (dmrOptionDefaults[dmrNetwork] || '') : '';
+		autoSet(setupFields.setupDmrOptions, optionsDefault);
+		var keepField = document.querySelector('[data-bridge-setup-keep-tg-field]');
+		var keepBox = document.querySelector('[data-bridge-setup-keep-tg]');
+		if(keepField && keepBox) {
+			keepField.hidden = !(isDmr && path === 'standard' && ['freedmr', 'systemx'].indexOf(dmrNetwork) !== -1);
+			if(keepBox.dataset.network !== dmrNetwork || keepField.hidden) { keepBox.dataset.network = dmrNetwork; keepBox.checked = false; }
+			refreshKeepTg();
+		}
+		var optionsHelp = document.querySelector('[data-bridge-setup-dmr-options-help]');
+		if(optionsHelp) {
+			if(!optionsHelp.dataset.plain) optionsHelp.dataset.plain = optionsHelp.textContent;
+			optionsHelp.textContent = optionsDefault ? 'Filled in for you. These settings tell the network to drop your link to a talkgroup after 15 minutes of silence and to go back to the default (4000 means unlinked). Leave them as they are unless your network\'s admin told you otherwise. Switching the network and back puts them back.' : optionsHelp.dataset.plain;
+		}
 		if(isDmr && setupFields.setupDmrUsername && !setupFields.setupDmrUsername.value) setupFields.setupDmrUsername.value = <?php echo json_encode($setupCallsignDefault, JSON_UNESCAPED_SLASHES); ?>;
 		if(!isDmr && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
 		if(!isZello) { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
@@ -5834,6 +6090,17 @@ if($asrTimerSelected !== '') {
 		if(setupInstall) { setupInstall.hidden = true; setupInstall.disabled = true; }
 	});
 	document.querySelectorAll('[data-net-mode-choice]').forEach(function(input) { input.addEventListener('change', updateNetModeSelection); });
+	var setupServer = document.querySelector('[data-bridge-setup-server]');
+	var keepTgBox = document.querySelector('[data-bridge-setup-keep-tg]');
+	if(keepTgBox) keepTgBox.addEventListener('change', refreshKeepTg);
+	[setupFields.setupDestination, setupFields.setupDmrTimeslot].forEach(function(input) { if(input) input.addEventListener('input', refreshKeepTg); });
+	if(setupServer) setupServer.addEventListener('change', function(){
+		var list = dmrServerCatalog[setupServer.dataset.network] || [];
+		var entry = setupServer.value === '' || setupServer.value === 'other' ? null : list[parseInt(setupServer.value, 10)];
+		autoSet(setupFields.setupHost, entry ? entry.host : '');
+		if(entry && setupFields.setupPort) setupFields.setupPort.value = String(entry.port);
+		autoSet(setupFields.setupTgifPassword, entry && entry.password ? entry.password : '');
+	});
 	if(setupDmrNetwork) setupDmrNetwork.addEventListener('change', function(){ if(setupTitle) delete setupTitle.dataset.userEdited; updateSetupMode(); });
 	if(setupTgifAuthMode) setupTgifAuthMode.addEventListener('change', function(){ if(setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = ''; updateSetupMode(); });
 	if(setupMode) setupMode.addEventListener('change', function(){ if(setupTitle) delete setupTitle.dataset.userEdited; updateSetupMode(); });

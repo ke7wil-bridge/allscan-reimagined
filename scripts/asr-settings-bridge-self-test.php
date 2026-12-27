@@ -1084,4 +1084,51 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         basename(dirname(dirname($keepFile))) . ': a Settings save can erase the service names the installer recorded.');
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $serverFile) {
+    $serverSource = (string) file_get_contents($serverFile);
+    if(!str_contains($serverSource, 'data-bridge-setup-dmr-options-field')) continue;
+    check(str_contains($serverSource, 'function asrSettingsDmrServerCatalog()')
+        && str_contains($serverSource, 'data-bridge-setup-server-field')
+        && str_contains($serverSource, "dmrOptionDefaults = {dmrplus: 'StartRef=4000;RelinkTime=15;UserLink=1;', vkdmr: 'StartRef=4000;RelinkTime=15;UserLink=1;'}")
+        && str_contains($serverSource, "dmrNetwork === 'vkdmr') ? '55555'")
+        && str_contains($serverSource, "input.value === (input.dataset.auto || '')"),
+        basename(dirname(dirname($serverFile))) . ': the DMR form offers each network\'s server list, fills the public password, never replaces a typed value, and pre-fills the DMR+ and VKDMR options and port.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $keepTgFile) {
+    $keepTgSource = (string) file_get_contents($keepTgFile);
+    if(!str_contains($keepTgSource, 'data-bridge-setup-dmr-options-field')) continue;
+    check(str_contains($keepTgSource, 'data-bridge-setup-keep-tg-field')
+        && str_contains($keepTgSource, "['freedmr', 'systemx'].indexOf(dmrNetwork) !== -1")
+        && str_contains($keepTgSource, "'TS' + slot + '=' + tg + ';'")
+        && str_contains($keepTgSource, 'Network Options already has your own text, so it was left alone.'),
+        basename(dirname(dirname($keepTgFile))) . ': the Keep my talkgroup connected choice is missing or can replace typed options.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $catalogFile) {
+    $catalogSource = (string) file_get_contents($catalogFile);
+    $catalogStart = strpos($catalogSource, 'function asrSettingsDmrServerCatalog()');
+    $catalogEnd = strpos($catalogSource, 'function asrSettingsValidateDeletionPlan(');
+    if($catalogStart === false || $catalogEnd === false) continue;
+    $catalogName = basename(dirname(dirname($catalogFile)));
+    $catalogCode = substr($catalogSource, $catalogStart, $catalogEnd - $catalogStart);
+    check(!preg_match('/brandmeister/i', $catalogCode), $catalogName . ': a BrandMeister server is in the DMR server lists.');
+    static $catalogCopy = 0;
+    $catalogCopy++;
+    $catalogTemp = tempnam(sys_get_temp_dir(), 'asr-catalog-');
+    file_put_contents($catalogTemp, "<?php\n" . str_replace('function asrSettingsDmrServerCatalog()', 'function asrSettingsDmrServerCatalogUnderTest' . $catalogCopy . '()', $catalogCode));
+    require $catalogTemp;
+    unlink($catalogTemp);
+    $catalogLists = call_user_func('asrSettingsDmrServerCatalogUnderTest' . $catalogCopy);
+    check(array_keys($catalogLists) === array('freedmr', 'vkdmr', 'dmrplus', 'systemx', 'amcomm', 'adn'), $catalogName . ': unexpected networks in the DMR server lists (TGIF and Custom have none).');
+    check(($catalogLists['vkdmr'][0]['host'] ?? '') === 'hot.vkdmr.com' && ($catalogLists['vkdmr'][0]['port'] ?? 0) === 55555, $catalogName . ': VKDMR hotspot server is not hot.vkdmr.com:55555.');
+    foreach($catalogLists as $catalogNetwork => $catalogEntries) {
+        check(count($catalogEntries) >= ($catalogNetwork === 'vkdmr' ? 1 : 10), $catalogName . ': ' . $catalogNetwork . ' server list is too short.');
+        foreach($catalogEntries as $catalogEntry) {
+            check(preg_match('/^[A-Za-z0-9.-]+$/', $catalogEntry['host']) === 1 && !preg_match('/(^|\.)bm[0-9]*\./i', $catalogEntry['host']), $catalogName . ': bad host in the ' . $catalogNetwork . ' list: ' . $catalogEntry['host']);
+            check(trim($catalogEntry['label']) !== '' && $catalogEntry['port'] >= 1 && $catalogEntry['port'] <= 65535, $catalogName . ': bad label or port in the ' . $catalogNetwork . ' list.');
+        }
+    }
+}
+
 echo "ASR bridge Settings self-test passed\n";
