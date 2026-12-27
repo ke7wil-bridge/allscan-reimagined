@@ -23,8 +23,16 @@ function asr_managed_dmr_net_status(string $id): ?array {
     return ['ok' => true, 'currentTg' => '', 'linked' => false, 'digitalLinked' => false, 'allstarLinked' => false,
             'ready' => $id === ($GLOBALS['runningId'] ?? ''), 'error' => 'managed DMR runtime is not ready'];
 }
+function load_functions(string $code): void {
+    // Load extracted functions from a temporary file; no dynamic evaluation.
+    $file = tempnam(sys_get_temp_dir(), 'asr-net-fn');
+    file_put_contents($file, "<?php\n" . $code);
+    require $file;
+    unlink($file);
+}
+$loaded = '';
 foreach (['asr_net_bridge_mode_key', 'asr_net_bridge_selected_key', 'asr_managed_dmr_net_status_cached',
-          'asr_dmr_net_is_unselected', 'asr_dmr_net_control_statuses'] as $name) eval(grab($source, $name));
+          'asr_dmr_net_is_unselected', 'asr_dmr_net_control_statuses'] as $name) $loaded .= grab($source, $name) . "\n";
 // Tests run without the executable helper; make the helper check pass.
 $helperCheck = "is_executable('/usr/local/sbin/allscan-reimagined-managed-dmr-net-control')";
 check(str_contains(grab($source, 'asr_dmr_net_control_statuses'), $helperCheck), 'helper check moved; update the test');
@@ -45,10 +53,11 @@ function run(array $networks, string $mode, string $selected): array {
     return asr_dmr_net_control_statuses();
 }
 $helperExists = is_executable('/usr/local/sbin/allscan-reimagined-managed-dmr-net-control');
+if ($helperExists) load_functions($loaded);
 if (!$helperExists) { echo "ASR DMR Net status call-count self-test: skipped (helper absent on this host)\n"; /* logic below needs it */
     // Re-evaluate the function without the helper path check so the test is portable.
-    $code = str_replace($helperCheck, 'true', grab($source, 'asr_dmr_net_control_statuses'));
-    eval(str_replace('function asr_dmr_net_control_statuses', 'function asr_dmr_net_control_statuses_portable', $code));
+    $loaded = str_replace($helperCheck, 'true', $loaded);
+    load_functions(str_replace('function asr_dmr_net_control_statuses', 'function asr_dmr_net_control_statuses_portable', $loaded));
 }
 $fn = $helperExists ? 'asr_dmr_net_control_statuses' : 'asr_dmr_net_control_statuses_portable';
 $all = ['tgif', 'freedmr', 'dmrplus', 'systemx', 'amcomm', 'vkdmr', 'custom'];
