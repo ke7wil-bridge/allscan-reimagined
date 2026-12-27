@@ -154,7 +154,8 @@ untouched, and incompatible reports are removed before timers resume.
 Settings saves and browser rollback only accept requests that come from the
 node's own address. When Tailscale Serve publishes the dashboard over HTTPS
 and forwards to Apache on `http://127.0.0.1:80`, ASR adds that node's own
-Serve name to `/etc/allscan-reimagined-trusted-loopback-tls-hosts` during
-install and update. Other names already in the file are kept. For a different
-local HTTPS proxy, an administrator adds the exact public hostname to that
-root-owned file, one per line.
+Serve name (with the port, when it is not 443) to
+`/etc/allscan-reimagined-trusted-loopback-tls-hosts` during install and update.
+Other names already in the file are kept. For a different local HTTPS proxy, an
+administrator adds the exact public hostname to that root-owned file, one per
+line. For a proxy on another computer, see the Admin guide.
