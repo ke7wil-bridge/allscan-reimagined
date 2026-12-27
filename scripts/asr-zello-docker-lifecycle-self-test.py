@@ -98,3 +98,27 @@ for host_only in sorted(legacy["HOST_ONLY"]):
     assert rooted(Path("/"), host_only) == Path(host_only), host_only
 assert iso["MANAGER"] in legacy["HOST_ONLY"] and iso["PENDING"] in legacy["HOST_ONLY"] and iso["RETIRE_PENDING"] in legacy["HOST_ONLY"]
 print("ASR Zello Docker host-only path mapping: ok")
+
+# chan_usrp and the stock web directory are checked where they really are (#891).
+planner = runpy.run_path(str(Path(__file__).with_name("asr-bridge-setup-zello.py")))
+class FakeProfile:
+    asterisk_container = "allstarlink3"
+class FakeLoader:
+    profile = FakeProfile()
+    @classmethod
+    def load_profile(cls):
+        return cls.profile
+    @staticmethod
+    def map_path(root, logical):
+        return Path(logical)
+planner["chan_usrp_present"].__globals__["provisioning_backend"] = lambda: FakeLoader
+seen = []
+def runner(argv, **kwargs):
+    seen.append(list(argv))
+    return subprocess.CompletedProcess(argv, 0, "/usr/lib/x86_64-linux-gnu/asterisk/modules/chan_usrp.so\n", "")
+assert planner["chan_usrp_present"](Path("/"), runner=runner) is True
+assert seen == [["/usr/bin/docker", "exec", "allstarlink3", "find", "/usr/lib", "-maxdepth", "5",
+                 "-path", "*/asterisk/modules/chan_usrp.so"]], seen
+assert planner["chan_usrp_present"](Path("/"), runner=lambda a, **k: subprocess.CompletedProcess(a, 0, "", "")) is False
+assert planner["stock_web_dir"](Path("/")) == "/var/www/html/allscan"   # Docker: not required on the host
+print("ASR Zello Docker planner checks (chan_usrp in container, stock web dir): ok")

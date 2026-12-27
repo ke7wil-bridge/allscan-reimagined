@@ -95,7 +95,7 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images,
     plan = planner.plan(root, settings, require_compose=False)
     # First activation is fresh-only. Existing managed/legacy installation
     # migration must have a separate, verified stop-and-restore transaction.
-    cfg = json.loads((root / planner.CONFIG.lstrip("/")).read_text())
+    cfg = json.loads(planner.rooted(root, planner.CONFIG).read_text())
     existing = [b for b in cfg.get("bridges", []) if isinstance(b, dict)
                 and str(b.get("mode", "")).lower() == "zello"]
     if existing and not migration:
@@ -105,7 +105,7 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images,
     # The legacy renderer can upsert an existing marked doorway. The
     # independent profile is fresh-only, so do not adopt stale blocks or
     # existing node mappings even if the Settings card was deleted.
-    rpt = (root / planner.RPT.lstrip("/")).read_text(encoding="utf-8")
+    rpt = planner.rooted(root, planner.RPT).read_text(encoding="utf-8")
     node = plan["bridgeNode"]
     if (not migration and (re.search(r"(?m)^[ 	]*; ASR BRIDGE SETUP (?:BEGIN|END) zello[ 	]*$", rpt)
             or re.search(rf"(?m)^[ 	]*\[{node}\](?:[ 	]*\([^\n]*\))?[ 	]*(?:;[^\n]*)?$", rpt)
@@ -193,7 +193,7 @@ def render(root, plan, secrets, planner, legacy, *, uid, gid, unit, container=No
         return (json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode()
     outputs = planner.integration_files(root, plan)
     if plan.get("legacyMigration") is True:
-        prior = (root / planner.RPT.lstrip("/")).read_bytes().decode("utf-8")
+        prior = planner.rooted(root, planner.RPT).read_bytes().decode("utf-8")
         data, mode = outputs[planner.RPT]
         outputs[planner.RPT] = (migration_doorway(prior, data.decode("utf-8"),
                                                  plan["bridgeNode"]).encode(), mode)
