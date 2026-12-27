@@ -35,11 +35,12 @@ COMMANDS = frozenset({
 })
 # Zello requests carry credentials on stdin only (never argv, logs or results);
 # accept nothing but the exact fields the Zello setup helper understands.
-ZELLO_PLAN_KEYS = frozenset({"bridgeId", "username", "channel", "issuer", "wsEndpoint", "title",
+# "_requestId" is the page's per-request identifier; the setup helper strips and checks it.
+ZELLO_PLAN_KEYS = frozenset({"_requestId", "bridgeId", "username", "channel", "issuer", "wsEndpoint", "title",
                              "bridgeNode", "zelloToAslGainDb", "aslToZelloGainDb"})
 ZELLO_INSTALL_KEYS = ZELLO_PLAN_KEYS | {"planDigest", "password", "privateKey"}
-ZELLO_RETIRE_PLAN_KEYS = frozenset({"bridgeId"})
-ZELLO_RETIRE_KEYS = frozenset({"bridgeId", "planDigest", "confirmation"})
+ZELLO_RETIRE_PLAN_KEYS = frozenset({"_requestId", "bridgeId"})
+ZELLO_RETIRE_KEYS = frozenset({"_requestId", "bridgeId", "planDigest", "confirmation"})
 ZELLO_KEYS = {"zello-plan": ZELLO_PLAN_KEYS, "zello-install": ZELLO_INSTALL_KEYS,
               "zello-retire-plan": ZELLO_RETIRE_PLAN_KEYS, "zello-retire": ZELLO_RETIRE_KEYS}
 UPDATE_OPERATIONS = frozenset({"check", "preflight", "queue", "recover", "rollback", "status", "diagnostic"})
