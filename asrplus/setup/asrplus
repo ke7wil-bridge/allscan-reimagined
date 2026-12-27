@@ -430,6 +430,32 @@ def approve(args) -> int:
     return 0
 
 
+def remove(args) -> int:
+    require_root()
+    payload = network()
+    target = str(args.node)
+    entry = next((item for item in payload["hubs"] if target in {item["node"], item["id"]}), None)
+    if entry is None or entry.get("controller"):
+        raise SetupError(f"{target} is not a member of this network")
+    hub = entry["id"]
+    payload["hubs"] = [item for item in payload["hubs"] if item["id"] != hub]
+    integrity = read_json(INTEGRITY) or {"hubs": {}}
+    integrity.get("hubs", {}).pop(hub, None)
+    kept = known_hosts_without(entry.get("address", ""))
+    write(KNOWN_HOSTS, "".join(line + "\n" for line in kept), 0o600)
+    save_network(payload)
+    write_json(INTEGRITY, integrity, 0o600)
+    for leftover in (f"{KEYS}/{hub}.key", f"{ENROLL}/{hub}", f"{REMOTE_STATUS}/{hub}.json",
+                     f"{POLICY_STORE}/{hub}.json"):
+        path(leftover).unlink(missing_ok=True)
+    refresh_capacity()
+    print(f"Removed {entry['label']} (node {entry['node']}). The master no longer talks to it; "
+          "on that node run 'sudo asrplus off --yes' to finish.")
+    return 0
+
+
+# ---------------------------------------------------------------- member
+
 def join(args) -> int:
     require_root()
     node, address = check_node(args.node), args.address.strip()
