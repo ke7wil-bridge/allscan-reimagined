@@ -521,3 +521,12 @@ html .brand-preview img.custom-logo {
     flex: 1 1 100%;
   }
 }
+
+/* A checkbox is a small box, not a 34 px form field: without this the shared field size
+   (min-height, padding) made it tall and the words next to it sat lower than the box. */
+.asrp-page input[type="checkbox"] {
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  vertical-align: middle;
+}
