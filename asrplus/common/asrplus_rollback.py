@@ -97,8 +97,16 @@ def _docker_previous(root: Path, job: str) -> str:
     return version if record.get("jobId") == job and isinstance(version, str) and VERSION.fullmatch(version) else ""
 
 
+def short(text: str, limit: int) -> str:
+    """Cut a long message between words, and show that it was cut."""
+    if len(text) <= limit:
+        return text
+    kept = text[:limit - 3]
+    return (kept.rsplit(" ", 1)[0] if " " in kept else kept).rstrip(" ,;:") + "..."
+
+
 def _reply(state: str, job: str = "", message: str = "", restoration: str = "") -> dict:
-    row = {"updateState": state, "jobId": job, "message": message[:200]}
+    row = {"updateState": state, "jobId": job, "message": short(message, 200)}
     return row | ({"restoration": restoration} if restoration else {})
 
 

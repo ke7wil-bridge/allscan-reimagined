@@ -101,6 +101,7 @@ INSTALL_STEPS = (
 STEPS = ("Send the update", *(label for label, _ in INSTALL_STEPS), "Check the node and its ASRPlus")
 INSTALL_STEP = {state: number for number, (_, states) in enumerate(INSTALL_STEPS, 1) for state in states}
 RESTORING_TEXT = "Putting the previous version back"
+RESTORING_FIXED_IN = "1.0.0-rc.1.1"
 # A rollback is one operator-chosen node going back to its previous version.
 ROLLBACK_STEPS = ("Send the rollback", RESTORING_TEXT, "Check the node")
 ROLLBACK_TEXT = {
@@ -526,12 +527,24 @@ def rollback_reason(view: dict) -> str:
     return ""
 
 
+def _busy_reason(run: dict) -> str:
+    """Why nothing new can start yet, or empty."""
+    if run.get("status") not in ACTIVE:
+        return ""
+    if run["status"] == "running":
+        return "A rollback is already running." if _is_rollback(run) else "An update is already running."
+    if run["status"] == "held":
+        return f"The last {_noun(run)} is on hold. Try that node again or cancel it first."
+    return f"The last {_noun(run)} is paused. Resume or cancel it first."
+
+
 def _shared_reason(env: Env, plan: dict, state: dict, hub: asrplus_network.Hub) -> str:
     """What stops both single-node actions."""
     if not plan["enabled"]:
         return "Turn the Update Manager on first."
-    if (state.get("run") or {}).get("status") in ACTIVE:
-        return "An update or rollback is already running."
+    busy = _busy_reason(state.get("run") or {})
+    if busy:
+        return busy
     if hub.id not in plan["order"]:
         return "Tick this node and save the order first."
     if not hub.controller:
@@ -578,6 +591,12 @@ def _note_step(item: dict, step: int, now: int) -> None:
         item.update(step=max(step, int(item.get("step") or 0)), stepEpoch=now)
 
 
+def _says_restoring_truly(run: dict, item: dict) -> bool:
+    """ASR's updater before 1.0.0-rc.1.1 also said "restoring" in the middle of a normal
+    install (#817). The node's old updater runs the update, so its word is not used."""
+    return _is_rollback(run) or older(item.get("fromVersion"), RESTORING_FIXED_IN) is False
+
+
 def node_progress(item: dict, run: dict) -> dict:
     """One node's place in the rollout: whole steps finished, never a guess between them.
 
@@ -596,7 +615,7 @@ def node_progress(item: dict, run: dict) -> dict:
         known = {"dispatched": 0, "installing": 1, "verifying": steps - 1}.get(state, 0)
         index = min(max(known, int(item.get("step") or 0)), steps - 1)
         number, percent, label = index + 1, index * 100 // steps, names[index]
-        if item.get("restoring") and state == "installing":
+        if item.get("restoring") and state == "installing" and _says_restoring_truly(run, item):
             label = RESTORING_TEXT
     row = {"step": number, "steps": steps, "percent": percent, "label": label, "stopped": state == "failed"}
     if state in UPDATING_STATES | {"failed"}:
@@ -654,8 +673,8 @@ def _finish(env: Env, state: dict, status: str, reason: str) -> None:
 
 
 def _hold(env: Env, run: dict, item: dict, reason: str) -> None:
-    item["message"] = reason[:200]
-    run.update(status="held", reason=f"{item['label']}: {reason}"[:240])
+    item["message"] = asrplus_rollback.short(reason, 200)
+    run.update(status="held", reason=asrplus_rollback.short(f"{item['label']}: {reason}", 240))
     journal(env, "held", item["id"], reason)
 
 
@@ -1134,7 +1153,9 @@ def rollback(env: Env, node: Any, version: Any, actor: str = "") -> dict:
         if why:
             raise UpdateManagerError(why)
         if version != view["rollbackVersion"]:
-            raise UpdateManagerError(asrplus_rollback.CHANGED)
+            raise UpdateManagerError(f"This node is already on {version}." if version == view["asrVersion"] else
+                                     f"This node can only go back to {view['rollbackVersion']}. "
+                                     "Reload the page and try again.")
         state["run"] = {"batchId": secrets.token_hex(16), "kind": "rollback", "now": True, "status": "running",
                         "reason": "", "fromVersion": view["asrVersion"], "target": {"version": version, "sha256": ""},
                         "startedEpoch": now, "actor": re.sub(r"[^A-Za-z0-9_.@-]", "", actor)[:80],
@@ -1162,8 +1183,9 @@ def start(env: Env, actor: str = "", only: Any = None) -> dict:
         if not plan["order"]:
             raise UpdateManagerError("Choose at least one node to update.")
         state = load_state(env)
-        if state.get("run") and state["run"].get("status") in ACTIVE:
-            raise UpdateManagerError("An update or rollback is already running.")
+        busy = _busy_reason(state.get("run") or {})
+        if busy:
+            raise UpdateManagerError(busy)
         now = env.now()
         for hub_id in only or []:
             hub = net.resolve(hub_id)

@@ -365,6 +365,15 @@ class ManagerTests(unittest.TestCase):
         self.observe("downloading")                         # an out-of-order answer never moves it back
         self.assertEqual(self.progress()[0]["percent"], 66)
 
+    def test_an_older_updaters_restoring_step_is_not_shown_as_a_failure(self):
+        self.start_install()
+        state = manager.load_state(self.env)
+        state["run"]["nodes"][0]["fromVersion"] = "1.0.0-rc.1"   # says "restoring" in a normal install
+        manager.save_state(self.env, state)
+        self.observe("installing")
+        self.observe("restoring")
+        self.assertEqual(self.progress()[0]["label"], "Install")
+
     def test_progress_when_a_node_fails_is_retried_and_is_skipped(self):
         self.start_install()
         self.observe("installing")

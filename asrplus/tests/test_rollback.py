@@ -193,14 +193,24 @@ class ManagerRollbackTests(Node):
         manager.tick(self.env)
         run = manager.overview(self.env)["run"]
         self.assertEqual((run["status"], run["nodes"][0]["stateText"]), ("held", "Rollback failed"))
+        self.assertEqual(self.node("hub-c")["updateNow"]["reason"],
+                         "The last rollback is on hold. Try that node again or cancel it first.")
         self.assertIn("The rollback failed: Health check failed. The newer version was put back.", run["reason"])
+
+    def test_long_messages_are_cut_between_words(self):
+        text = "install: cannot stat '/opt/allscan-reimagined/current/scripts/asr-reboot-helper.sh' now"
+        self.assertEqual(rollback.short(text, 200), text)
+        self.assertEqual(rollback.short(text, 60), "install: cannot stat...")
+        self.assertEqual(len(rollback.short("x" * 300, 200)), 200)
 
     def test_refusals_say_why(self):
         def refused(node, version, words):
             with self.assertRaisesRegex(manager.UpdateManagerError, words):
                 manager.rollback(self.env, node, version)
         self.ready_to_go_back()
-        refused("hub-b", "1.1.0", "changed")
+        refused("hub-b", "1.1.0", "can only go back to 1.2.0")
+        refused("hub-b", "1.4.0", "can only go back to 1.2.0")
+        refused("hub-b", "1.3.0", "already on 1.3.0")
         refused("hub-c", "", "no earlier version")
         refused("nowhere", "1.2.0", "not in this network")
         refused(None, "1.2.0", "not in this network")
@@ -239,7 +249,7 @@ class ManagerRollbackTests(Node):
         self.assertEqual(self.node("hub-c")["updateNow"], {"available": True, "reason": ""})
         run = manager.start(self.env, "tester", ["hub-c"])
         self.assertEqual(([row["id"] for row in run["nodes"]], run["kind"]), (["hub-c"], "update"))
-        self.assertEqual(self.node("hub-b")["updateNow"], {"available": False, "reason": "An update or rollback is already running."})
+        self.assertEqual(self.node("hub-b")["updateNow"], {"available": False, "reason": "An update is already running."})
         manager.tick(self.env)
         self.assertEqual((len(self.queued("hub-c")), self.queued("hub-b")), (1, []))
 
