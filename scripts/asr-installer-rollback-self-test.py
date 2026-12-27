@@ -1263,6 +1263,26 @@ def exercise_reapply_kick_admin_guard(scripts_dir: Path) -> None:
         assert (dest / "asr_kick_admin.py").is_file()
 
 
+# Scripts asr-reapply.sh installs without an existence guard. Each ships in v1.0.0-rc.1, the oldest
+# rollback target; a new unguarded script fails the test until it is guarded or shown to be in rc.1.
+REAPPLY_UNGUARDED_RC1_SCRIPTS = set("""
+    asr-apache-listeners.py asr-asl-ban.py asr-asterisk-read.sh asr-bridge-audio-telemetry.py
+    asr-bridge-clients.php asr-bridge-control.py asr-bridge-lifecycle.py
+    asr-connect-announcements.py asr-dmr-network-migrate.py asr-dmr-standalone-admin-adapter.py
+    asr-echolink-session-identity.py asr-favorites-manager.py asr-favorites-permissions.sh
+    asr-favorites-update.py asr-friendly-names.php asr-frontend-lock.py asr-global-ban.py
+    asr-install-preflight.py asr-m17-bridge-control.py asr-m17-usrp-connector.py
+    asr-managed-dmr-net-control.py asr-manager-perms.sh asr-migrate-tgif-environment.py
+    asr-net-bridge-mode-control.py asr-node-diagnostics.py asr-nxdn-bridge-control.py
+    asr-p25-bridge-control.py asr-patch-allscan-index.py asr-patch-connected-clients.py
+    asr-patch-html-nullability.py asr-post-reboot-health.py asr-protected-config-metadata.py
+    asr-release-check.py asr-rollback.py asr-standalone-admin.py asr-standard-bridge-repair.py
+    asr-startup-bridge-summary.py asr-systemd-timers.py asr-tgif-user-session.py
+    asr-timer-control.py asr-updater.py asr-version-drift.py asr-ysf-bridge-control.py
+    asr-zello-session-patch.py asr_bridge_status.py bridge-relays systemd
+""".split())
+
+
 def exercise_reapply_reboot_helper_guard(scripts_dir: Path) -> None:
     """Rollback reapply must not fail on an older tree without asr-reboot-helper.sh (rc.1.1 -> rc.1)."""
     reapply = (scripts_dir / "asr-reapply.sh").read_text(encoding="utf-8")
@@ -1293,7 +1313,7 @@ def exercise_reapply_reboot_helper_guard(scripts_dir: Path) -> None:
         subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
         assert not (dest / "allscan-reimagined-reboot").exists()
     # The next one: any script reapply installs unguarded must exist in the oldest rollback target (rc.1).
-    baseline = set((scripts_dir / "asr-rollback-baseline-scripts.txt").read_text(encoding="utf-8").split())
+    baseline = REAPPLY_UNGUARDED_RC1_SCRIPTS
     names = set(re.findall(r'\$MASTER_DIR/scripts/([A-Za-z0-9_.-]+)', reapply))
     guarded = set(re.findall(r'if \[ -f "\$MASTER_DIR/scripts/([A-Za-z0-9_.-]+)"', reapply))
     missing = sorted(names - guarded - baseline)
