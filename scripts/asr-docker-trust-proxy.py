@@ -17,6 +17,7 @@ lines already in the files are kept.  Nothing is trusted from request headers.
 """
 from __future__ import annotations
 
+import grp
 import ipaddress
 import os
 import re
@@ -63,7 +64,12 @@ def merge(path: Path, wanted: list[str]) -> list[str]:
         fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=".trust.")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write("\n".join(existing + added) + "\n")
-        os.chmod(name, 0o644)
+        # Readable by the web server group only; root owns it and nobody else writes.
+        os.chmod(name, 0o640)
+        try:
+            os.chown(name, -1, grp.getgrnam("www-data").gr_gid)
+        except (KeyError, PermissionError):
+            pass
         os.replace(name, path)
     return added
 
@@ -103,7 +109,7 @@ def self_test() -> None:
         PROXIES, HOSTS = root / "proxies", root / "hosts"
         assert merge(PROXIES, ["172.21.0.1"]) == ["172.21.0.1"]
         assert merge(PROXIES, ["172.21.0.1"]) == [], "added once"
-        assert oct(PROXIES.stat().st_mode & 0o777) == "0o644"
+        assert oct(PROXIES.stat().st_mode & 0o777) == "0o640"
         HOSTS.write_text("admin.example\n", encoding="utf-8")
         HOSTS.chmod(0o644)
         assert merge(HOSTS, ["node.ts.net"]) == ["node.ts.net"]
