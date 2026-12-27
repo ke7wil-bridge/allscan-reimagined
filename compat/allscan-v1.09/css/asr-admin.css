@@ -326,7 +326,8 @@ body.asr-admin-page-settings-modern .asr-settings-secret-grid {
 	display:none !important;
 }
 
-body.asr-admin-page-settings-modern .asr-bridge-delete {
+body.asr-admin-page-settings-modern .asr-bridge-delete,
+body.asr-admin-page-settings-modern .asr-bridge-delete-style {
 	border-color:rgba(255,107,107,0.52);
 	background:rgba(139,32,32,0.28);
 	color:#ffd1d1;
