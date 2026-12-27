@@ -2166,6 +2166,16 @@ function asrSettingsBridgeLabel($bridge) {
 // reason. Only managed DMR Net rows are qualified (each DMR network is its own
 // row on the shared node 1999). Node 1999 itself stays while any Net row
 // remains and goes with the last one, which the lifecycle helper enforces.
+// Short plain reason shown next to a Remove button that is switched off.
+function asrSettingsNetRemovalShort($why) {
+	if($why === '') return '';
+	if(strpos($why, 'Select DMR as the Net Bridge mode') === 0) return 'Switch the Net Bridge to DMR first.';
+	if(strpos($why, 'while another Net mode') !== false) return 'Can’t remove while YSF, P25, NXDN or M17 are on the Net Bridge.';
+	if(strpos($why, 'is not supported yet') !== false) return 'Can’t be removed here yet.';
+	if(strpos($why, 'cannot prove') !== false) return 'ASR did not create this one, so it stays.';
+	return 'Can’t be removed right now.';
+}
+
 function asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $row, $previews) {
     $label = asrSettingsBridgeLabel($row);
     $qualified = static fn($r) => is_array($r) && ($r['cardType'] ?? '') === 'dmr_net' && ($r['mode'] ?? '') === 'dmr'
@@ -2240,7 +2250,7 @@ function asrSettingsDmrServerCatalog() {
 			array('label' => 'USA South East', 'host' => 'usasoutheast.net', 'port' => 62031, 'password' => 'passw0rd'),
 		),
 		'vkdmr' => array(
-			array('label' => 'Hotspots (hot.vkdmr.com)', 'host' => 'hot.vkdmr.com', 'port' => 55555, 'password' => 'PASSWORD'),
+			array('label' => 'VKDMR hotspots', 'host' => 'hot.vkdmr.com', 'port' => 55555, 'password' => 'PASSWORD'),
 		),
 		'dmrplus' => array(
 			array('label' => 'Australia', 'host' => '43.245.72.66', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
@@ -3235,7 +3245,7 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 		<?php foreach($modeLabels as $mode => $label): if(empty($rowsByMode[$mode])) continue; ?>
 		<?php foreach($rowsByMode[$mode] as $netRow): $netTitle = count($rowsByMode[$mode]) > 1 ? trim((string)($netRow['title'] ?? '')) : ''; ?>
 		<?php $rowWhy = $activeMode !== 'dmr' ? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.' : asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []); ?>
-		<details class="asr-net-mode-settings"><summary><span><?php echo $netTitle !== '' ? asrSettingsH($netTitle) : $label . ' configuration'; ?></span> <button type="button" class="asr-net-row-remove asr-bridge-delete-style"<?php echo $rowWhy !== '' ? ' disabled title="' . asrSettingsH($rowWhy) . '"' : ''; ?>>Remove</button></summary>
+		<details class="asr-net-mode-settings"><summary><span><?php echo $netTitle !== '' ? asrSettingsH($netTitle) : $label . ' configuration'; ?></span> <button type="button" class="asr-net-row-remove asr-bridge-delete-style"<?php echo $rowWhy !== '' ? ' disabled title="' . asrSettingsH($rowWhy) . '"' : ''; ?>>Remove</button><?php if($rowWhy !== ''): ?> <small class="asr-net-row-remove-reason"><?php echo asrSettingsH(asrSettingsNetRemovalShort($rowWhy)); ?></small><?php endif; ?></summary>
 			<?php asrSettingsBridgePanel($netRow, $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
                 $activeMode === 'dmr' && asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []) === ''); ?>
 		</details>
@@ -6045,6 +6055,8 @@ if($asrTimerSelected !== '') {
 		var isUnifiedNet = mode === 'net_bridge';
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
+		// Net Bridge is not offered for TGIF or non-DMR; settle the Bridge Type first so the ID and default title follow it.
+		if(setupPath && path === 'net' && (mode !== 'dmr' || dmrNetwork === 'tgif')) { setupPath.value = 'standard'; path = 'standard'; }
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork + (path === 'net' ? '_net' : '') : '')).toLowerCase();
 		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? (function(t) { return path === 'net' ? t + ' Net Bridge' : (/dmr/i.test(t) ? t + ' Bridge' : t + ' DMR Bridge'); })(setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text) : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
@@ -6155,6 +6167,8 @@ if($asrTimerSelected !== '') {
 				}
 				autoSet(setupFields.setupHost, '');
 				autoSet(setupFields.setupTgifPassword, '');
+				// A network with only one server (VKDMR) picks it for you so address, port and password fill in at once.
+				if(serverList.length === 1) { serverSelect.value = '0'; serverSelect.dispatchEvent(new Event('change')); }
 			}
 		}
 		var optionsDefault = isDmr && path === 'standard' ? (dmrOptionDefaults[dmrNetwork] || '') : '';
@@ -6269,9 +6283,10 @@ if($asrTimerSelected !== '') {
 		var button = document.querySelector('.asr-setup-dmr-net-button');
 		if(!button || !setupPanel || !setupMode || !setupPath || !setupDmrNetwork) return;
 		var allOnNetNote = document.createElement('small');
-		allOnNetNote.className = 'asr-field-help'; allOnNetNote.hidden = true;
+		allOnNetNote.className = 'asr-field-help asr-add-net-note'; allOnNetNote.hidden = true;
 		allOnNetNote.textContent = 'All DMR networks are already on your Net Bridge.';
-		button.parentNode.insertBefore(allOnNetNote, button.nextSibling);
+		var manualButton = button.parentNode.querySelector('.asr-add-bridge-button');
+		button.parentNode.insertBefore(allOnNetNote, manualButton ? manualButton.nextSibling : button.nextSibling);
 		function netToAdd() {
 			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
 			var pick = null;
