@@ -137,7 +137,7 @@ Each DMR bridge can use its own network. The choices include TGIF, System X, AmC
 
 After updating, check that each DMR bridge shows the right network and connects.
 
-What the form fills in: your DMR ID, your callsign as the network username, Timeslot 2 and port 62031 (55555 for DMR+). It does not fill in the server address, password, talkgroup or options; get those from your network. Leave ESSID blank: ASR picks TGIF 1, FreeDMR 11, DMR+ 12, System X 13, AmComm 14, VKDMR 15, custom 16.
+What the form fills in: your DMR ID, your callsign as the network username, Timeslot 2 and port 62031. It does not fill in the server address, password, talkgroup or options; get those from your network. **Change the port to 55555 for VKDMR and DMR+.** Leave ESSID blank. With a seven-digit DMR ID, each network then gets its own fixed ESSID, whether or not it is free: TGIF 1, FreeDMR 11, DMR+ 12, System X 13, AmComm 14, VKDMR 15, custom 16. Type a number only if you need a different one. Six-digit repeater IDs use no ESSID.
 
 Where to find them:
 
