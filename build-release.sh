@@ -207,6 +207,7 @@ python3 "$ROOT/scripts/asr-bridge-renumber-self-test.py"
 python3 "$ROOT/scripts/asr-retired-reflector-absence-self-test.py"
 python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
+node "$ROOT/scripts/asr-net-bridge-mode-order-self-test.mjs"
 node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs"
 # Exercise both Beacon activation paths on every supported Settings controller.
 for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09 1.10 1.14; do
