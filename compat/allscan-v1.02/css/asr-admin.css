@@ -4763,7 +4763,6 @@ body.asr-admin-page-settings-modern .asr-schedule-panel{box-sizing:border-box;mi
 .asr-schedule-panel .asr-settings-table-scroll--timers td:nth-child(2),.asr-schedule-panel .asr-settings-table-scroll--timers td:nth-child(7){overflow-wrap:anywhere;min-width:120px}
 @media(max-width:760px){body.asr-admin-page-settings-modern .asr-schedule-panel{padding:12px}.asr-schedule-panel form.asr-schedule-editor{padding:10px}.asr-schedule-panel th,.asr-schedule-panel td{padding:8px 7px}}
 
-.asr-settings-page-intro h2 .asr-scheduling-title-beta{display:inline-block;margin-left:.35em;color:#ffca72;font-size:1em;font-weight:900;letter-spacing:.05em;vertical-align:baseline}
 
 
 /* Configuration backup results: prominent, readable success and failure. */
@@ -4793,4 +4792,57 @@ body.asr-admin-page-settings-modern .asr-schedule-panel{box-sizing:border-box;mi
 .asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--success span,
 .asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--success small {
     color:inherit;
+}
+/* #874: on phones, saved schedules stack as cards so Enabled and the buttons are not clipped. */
+@media (max-width:720px){
+.asr-schedule-panel .asr-settings-table-scroll--rows{overflow-x:visible;border:0}
+.asr-schedule-panel .asr-settings-table-scroll--rows table,.asr-schedule-panel .asr-settings-table-scroll--rows tbody,.asr-schedule-panel .asr-settings-table-scroll--rows tr,.asr-schedule-panel .asr-settings-table-scroll--rows td{display:block;width:100%;box-sizing:border-box}
+.asr-schedule-panel .asr-settings-table-scroll--rows thead{position:absolute;left:-9999px}
+.asr-schedule-panel .asr-settings-table-scroll--rows tr{border:1px solid rgba(148,190,212,.22);border-radius:8px;margin:0 0 10px;padding:4px 0}
+.asr-schedule-panel .asr-settings-table-scroll--rows td{display:flex;justify-content:space-between;gap:12px;border-bottom:0;padding:6px 12px;text-align:right}
+.asr-schedule-panel .asr-settings-table-scroll--rows td[data-label]::before{content:attr(data-label);font-weight:700;color:#b6dff4;text-align:left}
+.asr-schedule-panel .asr-settings-table-scroll--rows td:last-child{flex-wrap:wrap;justify-content:flex-start}
+}
+
+/* Bridge setup status (#880): fixed dark panel so the colors stay readable in every theme. */
+.asr-bridge-setup-status[data-state] {
+	margin:12px 0;
+	padding:10px 14px;
+	border:2px solid currentColor;
+	border-radius:8px;
+	background:#08121a;
+	font-weight:700;
+	text-align:left;
+	white-space:pre-line;
+}
+
+.asr-bridge-setup-status[data-state="running"] { color:#ffd166; }
+.asr-bridge-setup-status[data-state="success"] { color:#6ee7a0; }
+.asr-bridge-setup-status[data-state="failed"] { color:#ff9d9d; }
+
+.asr-bridge-setup-status[data-state]::before {
+	display:inline-block;
+	width:1.1em;
+	margin-right:8px;
+	text-align:center;
+}
+
+.asr-bridge-setup-status[data-state="running"]::before {
+	content:"";
+	height:1.1em;
+	box-sizing:border-box;
+	vertical-align:-0.18em;
+	border:3px solid currentColor;
+	border-right-color:transparent;
+	border-radius:50%;
+	animation:asr-bridge-setup-spin 0.9s linear infinite;
+}
+
+.asr-bridge-setup-status[data-state="success"]::before { content:"\2714"; }
+.asr-bridge-setup-status[data-state="failed"]::before { content:"\2716"; }
+
+@keyframes asr-bridge-setup-spin { to { transform:rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+	.asr-bridge-setup-status[data-state="running"]::before { animation-duration:3s; }
 }
