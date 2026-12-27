@@ -4760,7 +4760,7 @@ if($asrTimerSelected !== '') {
 			<p class="asr-settings-inline-note">Guided ASL3 provisioning uses Detect → Plan → Validate → Backup → Apply → Verify → Commit. Existing Asterisk configuration is protected and failed changes are rolled back.</p>
 			<div class="asr-bridge-fields-grid">
 				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select form="asrBridgeSetupControls" data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="dstar">D-Star (USB AMBE stick)</option><option value="zello">Zello</option><option value="beacon">Beacon (QSO One)</option></select></label>
-				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select form="asrBridgeSetupControls" data-bridge-setup-path><option value="standard">Standard Bridge</option></select></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
+				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select form="asrBridgeSetupControls" data-bridge-setup-path><option value="standard">Standard Bridge</option><option value="net">Net Bridge (shared, node 1999)</option></select></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
 				<label class="asr-setup-field asr-setup-field-wide"><span>Card Title <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-title type="text" maxlength="80" placeholder="Generated automatically"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-node-field hidden><span>Private Bridge Node <small>(advanced override)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-node type="text" inputmode="numeric" pattern="[0-9]+" maxlength="7" placeholder="Automatic"><small>Leave blank and ASR allocates an unused private node automatically.</small></label>
 				<input form="asrBridgeSetupControls" data-bridge-setup-id type="hidden" value="m17">
@@ -5141,7 +5141,8 @@ if($asrTimerSelected !== '') {
 	var dmrServerCatalog = <?php echo json_encode(asrSettingsDmrServerCatalog(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); ?>;
 	var dmrOptionDefaults = {dmrplus: 'StartRef=4000;RelinkTime=15;UserLink=1;', vkdmr: 'StartRef=4000;RelinkTime=15;UserLink=1;'};
 	// A value ASR filled in is replaced when the network or server changes; a value the user typed never is.
-	function dmrServersFor(network, isDmr, path) { return isDmr && path === 'standard' ? (dmrServerCatalog[network] || []) : []; }
+	function dmrServerKey(network) { return network === 'custom' ? 'adn' : network; } // Custom DMR Network offers the ADN servers (and Other)
+	function dmrServersFor(network, isDmr, path) { return isDmr ? (dmrServerCatalog[dmrServerKey(network)] || []) : []; }
 	function autoSet(input, value) {
 		if(!input) return;
 		if(input.value === '' || input.value === (input.dataset.auto || '')) { input.value = value; input.dataset.auto = value; }
@@ -6012,9 +6013,9 @@ if($asrTimerSelected !== '') {
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork + (path === 'net' ? '_net' : '') : '')).toLowerCase();
-		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? (function(t) { return /dmr/i.test(t) ? t + ' Bridge' : t + ' DMR Bridge'; })(setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text) : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
+		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? (function(t) { return path === 'net' ? t + ' Net Bridge' : (/dmr/i.test(t) ? t + ' Bridge' : t + ' DMR Bridge'); })(setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text) : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
-			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
+			if(netOption) netOption.disabled = mode !== 'dmr' || dmrNetwork === 'tgif';
 			if(netOption && netOption.disabled && path === 'net') { setupPath.value = 'standard'; path = 'standard'; }
 		}
 		var isM17 = mode === 'm17';
@@ -6144,7 +6145,7 @@ if($asrTimerSelected !== '') {
 	document.querySelectorAll('[data-net-mode-choice]').forEach(function(input) { input.addEventListener('change', updateNetModeSelection); });
 	var setupServer = document.querySelector('[data-bridge-setup-server]');
 	if(setupServer) setupServer.addEventListener('change', function(){
-		var list = dmrServerCatalog[setupServer.dataset.network] || [];
+		var list = dmrServerCatalog[dmrServerKey(setupServer.dataset.network)] || [];
 		var entry = setupServer.value === '' || setupServer.value === 'other' ? null : list[parseInt(setupServer.value, 10)];
 		autoSet(setupFields.setupHost, entry ? entry.host : '');
 		if(entry && setupFields.setupPort) setupFields.setupPort.value = String(entry.port);
@@ -6403,7 +6404,7 @@ if($asrTimerSelected !== '') {
 		var token = form ? form.querySelector('input[name="settingsSaveCsrf"]') : null;
 		values.set('settingsSaveCsrf', token ? token.value : '');
 		values.set('setupBridgeRole', currentSetupPath() === 'net' ? 'net' : 'standard');
-		values.set('setupBridgePath', currentSetupPath());
+		values.set('setupBridgePath', 'standard'); // Net or Standard is carried by setupBridgeRole
 		values.set('setupManagedEdit', setupPanel && setupPanel.dataset.editingManagedDmr === '1' ? '1' : '0');
 		// Callsign belongs to the node, not the bridge form. Always send the server-derived node callsign.
 		if(setupCallsign && <?php echo $setupCallsignDefault === 'SCRATCH' ? 'false' : 'true'; ?>) setupCallsign.value = <?php echo json_encode($setupCallsignDefault, JSON_UNESCAPED_SLASHES); ?>;

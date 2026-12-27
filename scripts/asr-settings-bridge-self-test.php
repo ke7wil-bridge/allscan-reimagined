@@ -1155,6 +1155,14 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
     $_POST = [];
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $netFile) {
+    $netSource = (string) file_get_contents($netFile);
+    check(str_contains($netSource, '<option value="net">Net Bridge (shared, node 1999)</option>')
+        && str_contains($netSource, "netOption.disabled = mode !== 'dmr' || dmrNetwork === 'tgif'")
+        && str_contains($netSource, "values.set('setupBridgePath', 'standard')"),
+        basename(dirname(dirname($netFile))) . ': Add Bridge cannot add a DMR network to the Net Bridge.');
+}
+
 $limitRows = [];
 for($i = 0; $i < 100; $i++) $limitRows[] = ['id' => 'row_' . $i];
 check(asrSettingsInstallLimitErrorFor(array_slice($limitRows, 0, 99), ['bridgeId' => 'brand_new']) === '', 'An install under the bridge limit was refused.');

@@ -108,6 +108,8 @@ Good to know:
 
 A bridge links your AllStar node to a digital mode: DMR, YSF, P25, NXDN, M17, D-Star, Zello, QSO One Beacon and EchoLink-style paths. D-Star needs a USB AMBE stick (such as a DVstick-30 or ThumbDV) plugged into the node; pick **D-Star (USB AMBE stick)** in **+ Add Bridge**. You do not need any bridge to use ASR. One node can hold up to 100 bridge cards; at the limit, **+ Add Bridge** and **Save All Bridge Changes** stop with a clear message and change nothing. A long list is sent to the server as one piece, so nothing is silently cut off.
 
+To add a network to the Net Bridge, choose **DMR**, pick the network (not TGIF; TGIF is on the main Net Bridge), then set **Bridge Type** to **Net Bridge (shared, node 1999)**. The card is named "<network> Net Bridge" and the ESSID box shows 31 to 36. A network added this way never becomes the selected Net mode by itself and does not restart AllStar; pick it on the Net Bridge card when you want it. If the plan says the DMR ID and ESSID are already used on that network's server, type a different ESSID.
+
 ![Digital Bridge Status cards](images/admin-guide/bridge-cards.png)
 
 Each card shows:
