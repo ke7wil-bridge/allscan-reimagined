@@ -28,6 +28,12 @@ def request(command, payload):
 plan = {"bridgeId": "zello", "username": "u", "channel": "c", "issuer": "i",
         "wsEndpoint": "wss://zello.io/ws"}
 assert request("zello-plan", plan)["kind"] == "setup"
+# The page adds its own request identifier to every setup payload (found live on 641890).
+rid = "server-0123456789abcdef"
+for command, payload in (("zello-plan", plan), ("zello-install", dict(plan, planDigest="a" * 64, password="x", privateKey="y")),
+                         ("zello-retire-plan", {"bridgeId": "zello"}),
+                         ("zello-retire", {"bridgeId": "zello", "planDigest": "a" * 64, "confirmation": "REMOVE ZELLO"})):
+    assert request(command, dict(payload, _requestId=rid))["kind"] == "setup", command
 assert request("zello-install", dict(plan, planDigest="a" * 64, password="x", privateKey="y"))["kind"] == "setup"
 assert request("zello-retire-plan", {"bridgeId": "zello"})["kind"] == "setup"
 assert request("zello-retire", {"bridgeId": "zello", "planDigest": "a" * 64, "confirmation": "REMOVE ZELLO"})
