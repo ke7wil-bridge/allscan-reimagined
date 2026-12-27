@@ -65,6 +65,26 @@ async def main():
             pass
         else:
             raise AssertionError("host and container networks both selected")
+    manager = runpy.run_path(str(Path(__file__).with_name("asr-zello-service-manager.py")))
+    base = {"schema": 1, "trustedImage": IMAGES["trusted"], "runtimeImage": IMAGES["runtime"],
+            "uid": 4000, "gid": 4000}
+    assert manager["validate"](dict(base)) == base
+    assert manager["validate"]({**base, "asteriskContainer": "allstarlink3"})["asteriskContainer"] == "allstarlink3"
+    for bad in ("", "../x", "a b", "x;y", 7, None):
+        try:
+            manager["validate"]({**base, "asteriskContainer": bad})
+        except ValueError:
+            continue
+        raise AssertionError(f"manager accepted container {bad!r}")
+    try:
+        manager["validate"]({**base, "extra": 1})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("manager accepted an unknown key")
+    assert manager["container_prefix"]("allstarlink3") == [
+        "/usr/local/libexec/allscan-reimagined/asr-container-netns-exec.py",
+        "--container", "allstarlink3", "--proc-root", "/proc", "--"]
     print("ASR Zello container network self-test: ok")
 
 asyncio.run(main())
