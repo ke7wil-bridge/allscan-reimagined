@@ -531,7 +531,7 @@ def _shared_reason(env: Env, plan: dict, state: dict, hub: asrplus_network.Hub) 
     if not plan["enabled"]:
         return "Turn the Update Manager on first."
     if (state.get("run") or {}).get("status") in ACTIVE:
-        return "A rollout is in progress."
+        return "An update or rollback is already running."
     if hub.id not in plan["order"]:
         return "Tick this node and save the order first."
     if not hub.controller:
@@ -1070,7 +1070,7 @@ def set_order(env: Env, ids: list[str], actor: str = "") -> dict:
     with _Lock(env):
         state = load_state(env)
         if state.get("run") and state["run"].get("status") in ACTIVE:
-            raise UpdateManagerError("Finish or cancel the current rollout before changing the order.")
+            raise UpdateManagerError("Finish or cancel the current update before changing the order.")
         plan = load_plan(env, net)
         plan["order"] = order
         save_plan(env, plan)
@@ -1154,7 +1154,7 @@ def start(env: Env, actor: str = "", only: Any = None) -> dict:
             raise UpdateManagerError("Choose at least one node to update.")
         state = load_state(env)
         if state.get("run") and state["run"].get("status") in ACTIVE:
-            raise UpdateManagerError("A rollout is already in progress.")
+            raise UpdateManagerError("An update or rollback is already running.")
         now = env.now()
         for hub_id in only or []:
             hub = net.resolve(hub_id)
@@ -1188,16 +1188,16 @@ def start(env: Env, actor: str = "", only: Any = None) -> dict:
 def control(env: Env, action: str, actor: str = "") -> dict:
     """pause, resume (also retries a held node), skip (the held or next node) or cancel."""
     if action not in {"pause", "resume", "skip", "cancel"}:
-        raise UpdateManagerError("Unknown rollout action.")
+        raise UpdateManagerError("Unknown update action.")
     with _Lock(env):
         state = load_state(env)
         run = state.get("run")
         if not run or run.get("status") not in ACTIVE:
-            raise UpdateManagerError("No rollout is in progress.")
+            raise UpdateManagerError("No update is running.")
         item = _current(run)
         if action == "pause":
             if run["status"] != "running":
-                raise UpdateManagerError("The rollout is not running.")
+                raise UpdateManagerError("The update is not running right now.")
             run.update(status="paused", reason="Paused by the operator.")
         elif action == "resume":
             if not load_plan(env)["enabled"]:
@@ -1218,7 +1218,8 @@ def control(env: Env, action: str, actor: str = "") -> dict:
                 raise UpdateManagerError("A node is installing right now; pause, then cancel once it finishes.")
             for row in run["nodes"]:
                 if row["state"] not in DONE_STATES | {"failed"}:
-                    row.update(state="skipped", message="Rollout cancelled")
+                    row.update(state="skipped",
+                               message="Rollback cancelled" if run.get("kind") == "rollback" else "Update cancelled")
             _finish(env, state, "cancelled", "Cancelled by the operator.")
         journal(env, action, item["id"] if item else "", actor=actor)
         save_state(env, state)

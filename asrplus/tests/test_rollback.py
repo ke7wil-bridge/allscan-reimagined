@@ -239,7 +239,7 @@ class ManagerRollbackTests(Node):
         self.assertEqual(self.node("hub-c")["updateNow"], {"available": True, "reason": ""})
         run = manager.start(self.env, "tester", ["hub-c"])
         self.assertEqual(([row["id"] for row in run["nodes"]], run["kind"]), (["hub-c"], "update"))
-        self.assertEqual(self.node("hub-b")["updateNow"], {"available": False, "reason": "A rollout is in progress."})
+        self.assertEqual(self.node("hub-b")["updateNow"], {"available": False, "reason": "An update or rollback is already running."})
         manager.tick(self.env)
         self.assertEqual((len(self.queued("hub-c")), self.queued("hub-b")), (1, []))
 

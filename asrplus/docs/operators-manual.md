@@ -421,7 +421,7 @@ had before, use its **Roll back** (or `sudo asrplus update rollback <node>
 <version>`; `sudo asrplus update show` lists the version). Both start at once,
 even outside the window, and only for nodes in the saved order. A rollback uses
 ASR's own rollback on that node, goes back one version only, and leaves ASRPlus
-as it is. Neither is available while a rollout is in progress. A node must run an
+as it is. Neither is available while an update or rollback is running. A node must run an
 ASRPlus with this feature before the master can roll it back.
 
 Only one node starts at a time. The next node waits for the previous node to

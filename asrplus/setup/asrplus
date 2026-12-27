@@ -773,7 +773,7 @@ def update(args) -> int:
               + (f" [{node['acceptNote']}]" if node["included"] and node["acceptNote"] else ""))
     run_state = view["run"]
     if run_state:
-        print(f"{'Rollback' if run_state['kind'] == 'rollback' else 'Rollout'} to {run_state['target']['version']}: {run_state['status']}"
+        print(f"{'Rollback' if run_state['kind'] == 'rollback' else 'Update'} to {run_state['target']['version']}: {run_state['status']}"
               + (f" ({run_state['reason']})" if run_state.get("reason") else ""))
         overall = run_state["progress"]
         print(f"  Overall: {overall['percent']}%, {overall['finished']} of {overall['nodes']} nodes finished")
