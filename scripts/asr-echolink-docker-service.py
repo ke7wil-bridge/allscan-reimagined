@@ -338,6 +338,65 @@ def run(stop, enabled=host_enabled, managed=False):
         raise RuntimeError('consumer authority disappeared')
     return count
 
+RESTART_DETECT_SECONDS=15
+RESTART_GRACE_SECONDS=120
+RESTART_LIMIT=3
+RESTART_WINDOW_SECONDS=600
+
+def asterisk_generation():
+    """(identity, running) of the fixed Asterisk container, or None if unreadable."""
+    try:
+        result=transport.subprocess.run(['/usr/bin/docker','inspect','--format','{{.Id}} {{.State.StartedAt}} {{.State.Running}}',transport.ASL],
+                                        capture_output=True,text=True,check=False,timeout=3)
+    except (OSError,transport.subprocess.SubprocessError): return None
+    fields=result.stdout.split()
+    if result.returncode!=0 or len(fields)!=3: return None
+    return (fields[0],fields[1]),fields[2]=='true'
+
+def restart_observed(before, stop, enabled):
+    """Positive proof only: Asterisk's container stopped or was started again.
+
+    A stopping container still reports its old start for a few seconds, so
+    watch briefly. An unreadable state is never treated as a restart.
+    """
+    if before is None: return False
+    deadline=time.monotonic()+RESTART_DETECT_SECONDS
+    while not stop() and enabled():
+        now=asterisk_generation()
+        if now is not None and (now[0]!=before or not now[1]): return True
+        if time.monotonic()>=deadline: break
+        time.sleep(1)
+    return False
+
+def run_managed(stop, enabled=host_enabled):
+    """Run the managed producer, surviving only a proven Asterisk container restart.
+
+    Publication is paused while waiting and the new run starts a new evidence
+    boundary. Every other fault, a container that is not ready within the grace
+    period, or repeated restarts still fail closed in main().
+    """
+    restarts=[]
+    while True:
+        if not await_managed_ready(stop,enabled,RESTART_GRACE_SECONDS if restarts else 60): return
+        generation=asterisk_generation()
+        try:
+            run(stop,enabled,managed=True)
+        except Exception:
+            try: transport.invalidate_feed()
+            except Exception: logging.warning('EchoLink cached feed could not be invalidated yet')
+            restarts=[t for t in restarts if time.monotonic()-t<RESTART_WINDOW_SECONDS]
+            if (len(restarts)>=RESTART_LIMIT or not managed_logging_enabled()
+                or not restart_observed(generation and generation[0],stop,enabled)):
+                try: cleanup_managed_logging()
+                except Exception: logging.exception('CRITICAL: EchoLink managed logging could not be cleaned up')
+                raise
+            restarts.append(time.monotonic())
+            logging.warning('Asterisk container restarted; EchoLink identity paused until it is ready again')
+            continue
+        try: transport.invalidate_feed()
+        finally: cleanup_managed_logging()
+        return
+
 def remove_activation_marker(flag, owner=0):
     """Unlink only a regular marker in a trusted directory, using pinned dirfd."""
     try:
@@ -498,11 +557,7 @@ def main():
             if os.path.lexists(MANAGED_LOGGING) and not managed_logging_enabled():
                 raise PermissionError('invalid managed logging opt-in marker')
             if managed_logging_enabled():
-                if await_managed_ready(lambda:stopped):
-                    try: run(lambda:stopped,managed=True)
-                    finally:
-                        try: transport.invalidate_feed()
-                        finally: cleanup_managed_logging()
+                run_managed(lambda:stopped)
             elif await_existing_pair(lambda:stopped):
                 if not transport.authority_enabled():
                     raise RuntimeError('consumer authority not enabled')
