@@ -286,9 +286,12 @@ window.__wouldWarn=function(){return !window.dispatchEvent(new Event('beforeunlo
     key.value = 'browser-test-key';
     key.dispatchEvent(new Event('input', {bubbles:true}));
     check(!install.hidden && !install.disabled, 'Entering the install-only key invalidated the plan.');
+    var states = [];
+    new MutationObserver(function() { states.push(output.getAttribute('data-state')); }).observe(output, {attributes:true, attributeFilter:['data-state']});
     install.click();
     await settle();
     var request = window.__requests.find(function(item) { return item.action === 'dmr-install'; });
+    check(states.indexOf('running') !== -1 && output.getAttribute('data-state') === 'failed', 'Install status did not go from running to failed.');
     check(request, 'Install Bridge did not dispatch dmr-install.');
     check(new URLSearchParams(request.body).get('setupTgifPassword') === 'browser-test-key', 'dmr-install omitted the hotspot key.');
     check(window.__requests.some(function(item) { return item.action === 'dmr-diagnose'; }), 'Failed install did not collect read-only runtime diagnostics.');
@@ -301,6 +304,9 @@ window.__wouldWarn=function(){return !window.dispatchEvent(new Event('beforeunlo
     install.click();
     await settle();
     check(window.__setupReloads===1 && key.value==='' && preview.disabled && install.disabled, 'DMR successful provisioning did not refresh Settings.');
+    check(output.getAttribute('data-state') === 'success', 'Successful install status was not marked success.');
+    var saved = JSON.parse(window.sessionStorage.getItem('asrBridgeInstallResult') || 'null');
+    check(saved && saved.label === 'DMR' && saved.node !== 'undefined', 'Install result was not kept for the reloaded page.');
     check(!document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})), 'DMR stale form submitted.');
     document.getElementById('result').textContent = 'PASS';
   } catch (error) {

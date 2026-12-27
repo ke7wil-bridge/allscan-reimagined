@@ -1437,20 +1437,42 @@ function asrSettingsSaveCsrfToken($user) {
 
 // Reverse proxy support is opt-in through a root-controlled host allowlist.
 // A direct remote client cannot use a forwarded header to assert TLS.
-function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null): string {
+// Lines of a root-owned, non-writable regular file, or null when the file is
+// missing or unsafe. Used for the proxy trust lists below.
+function asrSettingsRootOwnedLines(string $path): ?array {
+	$info = @lstat($path);
+	if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
+		|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
+		|| $info['size'] > 8192)
+		return null;
+	$lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+	return is_array($lines) ? $lines : null;
+}
+
+function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null, ?array $trustedProxies = null): string {
 	if(!empty($server['HTTPS']) && strtolower((string) $server['HTTPS']) !== 'off')
 		return 'https';
-	if(!in_array((string) ($server['REMOTE_ADDR'] ?? ''), ['127.0.0.1', '::1'], true)
-		|| ($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
+	if(($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
 		return 'http';
-	if($trustedHosts === null) {
-		$path = '/etc/allscan-reimagined-trusted-loopback-tls-hosts';
-		$info = @lstat($path);
-		if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
-			|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
-			|| $info['size'] > 8192)
+	$remote = (string) ($server['REMOTE_ADDR'] ?? '');
+	if(!in_array($remote, ['127.0.0.1', '::1'], true)) {
+		// Docker publishes the Tailscale Serve target through the bridge, so the
+		// proxy arrives from the container gateway. Only exact addresses in the
+		// root-owned file are trusted; never a range, never a client header.
+		if($trustedProxies === null)
+			$trustedProxies = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-proxies');
+		if(!is_array($trustedProxies) || $remote === '' || !filter_var($remote, FILTER_VALIDATE_IP))
 			return 'http';
-		$trustedHosts = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+		$listed = false;
+		foreach($trustedProxies as $proxy) {
+			if(is_string($proxy) && hash_equals(strtolower(trim($proxy)), strtolower($remote)))
+				$listed = true;
+		}
+		if(!$listed)
+			return 'http';
+	}
+	if($trustedHosts === null) {
+		$trustedHosts = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-loopback-tls-hosts');
 		if(!is_array($trustedHosts))
 			return 'http';
 	}
@@ -3961,7 +3983,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			</div>
 			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note">Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
 			<div class="asr-settings-actions"><button form="asrBridgeSetupControls" type="button" data-bridge-setup-preview>Check Setup</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-cancel>Cancel</button></div>
-			<div data-bridge-setup-output aria-live="polite" hidden></div>
+			<div class="asr-bridge-setup-status" data-bridge-setup-output aria-live="polite" hidden></div>
 		</div>
 		<p class="asr-settings-inline-note">After saving bridge changes, refresh the main ASR page. If an old name remains, perform a hard refresh: Ctrl+Shift+R on Windows/Linux or Command+Shift+R on Mac. On a phone, close the ASR tab and reopen it.</p>
 		<p class="asr-settings-help-action"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-cards')); ?>">Open Full Reimagined Help</a></p>
@@ -5132,6 +5154,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupPlanDigest = '';
 		if(setupInstall) setupInstall.disabled = true;
 		if(setupOutput) setupOutput.textContent = '';
+		setBridgeSetupState('');
 		var unifiedFields = document.querySelector('[data-net-bridge-setup]');
 		if(unifiedFields) unifiedFields.hidden = !isUnifiedNet;
 		if(isUnifiedNet) updateNetModeSelection();
@@ -5250,6 +5273,37 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				.finally(function() { button.disabled = false; });
 		});
 	});
+	// Status colors and the spinner come from data-state (#880); the text always says it too.
+	function setBridgeSetupState(state) {
+		if(!setupOutput) return;
+		if(state) setupOutput.setAttribute('data-state', state); else setupOutput.removeAttribute('data-state');
+	}
+	// A finished install reloads Settings, so keep its result for the next page.
+	var bridgeInstallResultKey = 'asrBridgeInstallResult';
+	function saveBridgeInstallResult(label, node) {
+		try { window.sessionStorage.setItem(bridgeInstallResultKey, JSON.stringify({label:String(label), node:String(node), at:Date.now()})); } catch(error) {}
+	}
+	function showSavedBridgeInstallResult() {
+		var saved = null;
+		try { saved = JSON.parse(window.sessionStorage.getItem(bridgeInstallResultKey) || 'null'); window.sessionStorage.removeItem(bridgeInstallResultKey); } catch(error) { return; }
+		if(!saved || !/[?&]asrSetupRefresh=/.test(window.location.search) || Date.now() - saved.at > 120000) return;
+		var input = Array.prototype.filter.call(document.querySelectorAll('input[name="bridgeNode[]"]'), function(field) { return field.value === saved.node; })[0];
+		var card = input ? input.closest('.asr-bridge-settings-row, .asr-unified-net-bridge-settings') : null;
+		var target = card || document.querySelector('.asr-bridge-settings-table');
+		if(!target) return;
+		var section = target.closest('.asr-settings-section');
+		if(section && section.classList.contains('is-collapsed')) setSectionExpanded(section, true);
+		var banner = document.createElement('div');
+		banner.className = 'asr-bridge-setup-status';
+		banner.setAttribute('data-state', 'success');
+		banner.setAttribute('data-bridge-install-result', '');
+		banner.setAttribute('role', 'status');
+		banner.textContent = saved.label + ' bridge installed on node ' + saved.node + '.';
+		target.parentNode.insertBefore(banner, card || target);
+		banner.scrollIntoView({block:'center'});
+	}
+	if(document.readyState === 'complete') showSavedBridgeInstallResult();
+	else window.addEventListener('load', showSavedBridgeInstallResult);
 	function renderBridgeSetupError(error, fallback) {
 		if(!setupOutput) return;
 		setupOutput.hidden = false;
@@ -5259,6 +5313,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var runtime = error && error.runtimeDiagnostic && error.runtimeDiagnostic.classification
 			? '\nRuntime diagnosis: ' + error.runtimeDiagnostic.classification.replace(/_/g, ' ') : '';
 		setupOutput.textContent = 'Installation failed' + stage + ':\n' + (error && error.message ? error.message : fallback) + runtime;
+		setBridgeSetupState('failed');
+		if(setupOutput.scrollIntoView) setupOutput.scrollIntoView({block:'nearest'});
 		if(setupInstall) {
 			setupInstall.hidden = false;
 			setupInstall.disabled = !/^[a-f0-9]{64}$/.test(setupPlanDigest);
@@ -5429,6 +5485,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(setupOutput) setupOutput.hidden = false;
 		var modeLabel = currentSetupMode() === 'dstar' ? 'D-Star' : currentSetupMode().toUpperCase();
 		setupOutput.removeAttribute('role');
+		setBridgeSetupState('running');
 		if(action.endsWith('-plan')) setupOutput.textContent = 'Detecting this ASL3 system and validating the ' + modeLabel + ' installation plan…'; else if(action === 'beacon-install') setupOutput.textContent = beaconPreview && beaconPreview.vendorActivationPending ? 'Activating Beacon and verifying AllStar transport…' : 'Downloading and installing the authorized Beacon runtime…'; else setupOutput.textContent = 'Installing the ' + modeLabel + ' bridge. This may compile pinned software; DO NOT CLOSE THIS PAGE…';
 		requestDispatched = true;
 		return fetch(window.location.href.split('#')[0], {
@@ -5448,6 +5505,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	}
 	function renderBridgeSetupPlan(result) {
 		if(setupOutput) setupOutput.hidden = false;
+		setBridgeSetupState('');
 		var mode = currentSetupMode();
 		var label = mode.toUpperCase();
 		var ports = result.ports || {};
@@ -5554,6 +5612,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
             if(mode === 'beacon' && result.vendorStageOnly === true) {
                 setupPlanDigest = '';
                 setupOutput.textContent = 'Official Beacon runtime installed. Checking the local transport before activation…';
+                setBridgeSetupState('running');
                 function sameBeaconSetup() {
                     return currentSetupMode() === 'beacon' && currentSetupPath() === 'standard' &&
                         setupFields.setupBridgeNode.value === startingBeaconNode &&
@@ -5576,6 +5635,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
                 if(!beaconRestartApproved) {
                     bridgeInstallInProgress = false;
                     setupOutput.textContent = 'Beacon runtime installed; activation deferred. Click Install Bridge when ready to restart Asterisk.';
+                    setBridgeSetupState('');
                     if(setupPreview) setupPreview.disabled = false;
                     if(setupInstall) setupInstall.disabled = false;
                     return null;
@@ -5595,6 +5655,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
 			if(mode === 'beacon' && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 			if(mode === 'zello') { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
+			setBridgeSetupState('success');
+			saveBridgeInstallResult(label, result.bridgeNode);
 			setupPlanDigest = '';
 			bridgeSettingsReloadRequired = true;
 			if(setupInstall) setupInstall.disabled = true;

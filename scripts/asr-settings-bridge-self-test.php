@@ -682,6 +682,27 @@ check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'other.exampl
 check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'https,http']), ['node.example']) === 'http', 'Ambiguous forwarded scheme trusted.');
 check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'http']), ['node.example']) === 'http', 'Plain HTTP treated as TLS.');
 check(asrSettingsRequestScheme(['HTTPS'=>'on'], []) === 'https', 'Direct TLS rejected.');
+// Docker: the Tailscale Serve proxy arrives from the exact bridge gateway listed in the root-owned file.
+$dockerProxy = array_replace($proxy, ['REMOTE_ADDR'=>'172.21.0.1']);
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.1']) === 'https', 'Listed Docker gateway TLS rejected.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'node.example:8443']), ['node.example:8443']) === 'https', 'Listed Serve port rejected.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'node.example:8443']), ['node.example']) === 'http', 'Unlisted Serve port trusted.');
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], []) === 'http', 'Unlisted Docker gateway trusted.');
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.2']) === 'http', 'Neighbouring address trusted.');
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.0/16']) === 'http', 'Address range trusted.');
+check(asrSettingsRequestScheme($dockerProxy, [], ['172.21.0.1']) === 'http', 'Gateway trusted for an unlisted host.');
+check(asrSettingsRequestScheme(array_replace($dockerProxy, ['HTTP_X_FORWARDED_PROTO'=>'http']), ['node.example'], ['172.21.0.1']) === 'http', 'Gateway plain HTTP treated as TLS.');
+check(asrSettingsRequestScheme(array_replace($dockerProxy, ['REMOTE_ADDR'=>'not-an-ip']), ['node.example'], ['not-an-ip']) === 'http', 'Invalid address trusted.');
+// Every compat overlay carries the same proxy trust code as the one under test.
+$schemeCode = static function(string $file): string {
+	$source = (string) file_get_contents($file);
+	preg_match('/function asrSettingsRootOwnedLines.*?\nfunction asrSettingsRequestScheme.*?\n}\n/s', $source, $match);
+	return $match[0] ?? '';
+};
+$reference = $schemeCode($settingsDir . '/settings-controller.php');
+check($reference !== '' && str_contains($reference, 'trusted-proxies'), 'Proxy trust code missing.');
+foreach(glob($root . '/compat/allscan-v*/asr-settings/settings-controller.php') ?: [] as $overlay)
+	check($schemeCode($overlay) === $reference, 'Proxy trust code differs in ' . basename(dirname(dirname($overlay))) . '.');
 
 
 $_POST = [
