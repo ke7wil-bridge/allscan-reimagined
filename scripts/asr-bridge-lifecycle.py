@@ -2032,7 +2032,7 @@ def self_test() -> None:
         try:
             shipped = Path(proxy_dir) / "shipped-proxy.py"
             shipped.write_text("new proxy\n", encoding="utf-8")
-            os.chmod(shipped, 0o755)
+            os.chmod(shipped, 0o700)
             SHIPPED_DMR_PROXY = shipped
             copy = Path(proxy_dir) / "asr-tgif-dmr-proxy.py"
             copy.write_text("new proxy\n", encoding="utf-8")
