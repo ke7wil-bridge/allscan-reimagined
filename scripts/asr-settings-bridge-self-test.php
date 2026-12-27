@@ -43,6 +43,10 @@ foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09',
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
 	// A DMR Net Bridge has its own suggested ID (never the Standard bridge's dmr_<network>) and no talkgroup question.
 	check(str_contains($controllerSource, "'_' + dmrNetwork + (path === 'net' ? '_net' : '')"), "$compatVersion DMR Net Bridge ID can clash with a Standard bridge.");
+	check(str_contains($controllerSource, 'function asrSettingsZelloUnavailable()')
+		&& str_contains($controllerSource, "strpos((string)\$action, 'zello-') === 0 && asrSettingsZelloUnavailable()")
+		&& str_contains($controllerSource, "<option value=\"zello\"<?php echo asrSettingsZelloUnavailable() ? ' disabled' : ''; ?>>"),
+		"$compatVersion offers Zello on a Docker node, where the host cannot install it.");
 	check(str_contains($controllerSource, "hidden = !isDigital || (mode === 'dmr' && path === 'net');"), "$compatVersion asks for a talkgroup on a DMR Net Bridge.");
 	check(str_contains($controllerSource, "!(\$payload['bridgeRole'] === 'net' && \$payload['destination'] === 0)"), "$compatVersion requires a talkgroup for a DMR Net Bridge.");
 	// Unified Net setup uses attribute-based input styling; implicit text inputs

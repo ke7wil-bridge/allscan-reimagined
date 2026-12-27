@@ -27,6 +27,16 @@ ID = re.compile(r"[0-9a-f]{64}")
 IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
+def write_hosts_file(path, text, uid=None, gid=None):
+    # Owner-only: the container runs as this uid, so it can still read the
+    # read-only bind mount; nobody else on the host needs to.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    if uid is not None and os.geteuid() == 0:
+        os.fchown(fd, uid, gid)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(text)
+
+
 class DockerError(RuntimeError):
     pass
 
@@ -49,7 +59,7 @@ async def docker(*args, timeout=20, check=True):
 
 class Pair:
     def __init__(self, parent, images, commands, *, extra_mounts=None,
-                 grace=.65, max_failures=5, stable_seconds=60, uid=None, gid=None, fixture_loopback=False, trusted_host_network=False, trusted_addresses=None, fence=None, prepare=None):
+                 grace=.65, max_failures=5, stable_seconds=60, uid=None, gid=None, fixture_loopback=False, trusted_host_network=False, trusted_addresses=None, fence=None, prepare=None, trusted_container=None):
         self.parent = Path(parent).absolute()
         info = self.parent.lstat()
         if (self.parent.resolve() != self.parent or not stat.S_ISDIR(info.st_mode)
@@ -68,6 +78,15 @@ class Pair:
         self.fixture_loopback = fixture_loopback
         if type(trusted_host_network) is not bool or (trusted_host_network and fixture_loopback):
             raise ValueError("invalid trusted network selection")
+        # Docker nodes: the trusted peer joins the Asterisk container's network
+        # namespace (loopback USRP) instead of the host's. Never both.
+        if trusted_container is not None:
+            if (not isinstance(trusted_container, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", trusted_container)
+                    or trusted_host_network or fixture_loopback):
+                raise ValueError("invalid trusted container network selection")
+            trusted_host_network = True
+        self.trusted_container = trusted_container
         self.trusted_host_network = trusted_host_network
         self.trusted_addresses = trusted_addresses or []
         self.fence = fence
@@ -170,7 +189,8 @@ class Pair:
         args = ["create", "--pull", "never", "--name", name,
                 "--label", LABEL + "=" + self.token,
                 "--label", "org.allscan-reimagined.zello.role=" + role,
-                "--network", "host" if role == "trusted" and self.trusted_host_network else "none", "--user", f"{self.uid}:{self.gid}",
+                "--network", (("container:" + self.trusted_container if self.trusted_container else "host")
+                              if role == "trusted" and self.trusted_host_network else "none"), "--user", f"{self.uid}:{self.gid}",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--read-only", "--memory", "256m", "--cpus", "1",
                 "--pids-limit", "64", "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
@@ -178,7 +198,14 @@ class Pair:
                 "--mount", f"type=bind,src={self.root / peer},dst=/peer,readonly"]
         if self.fixture_loopback:
             args += ["--add-host", "zello.io:127.0.0.1"]
-        if role == "trusted":
+        if role == "trusted" and self.trusted_container:
+            # Docker refuses --add-host when joining another container's
+            # network, so pin the endpoint with a read-only hosts file.
+            hosts = self.root / "hosts"
+            lines = ["127.0.0.1 localhost"] + [ip + " zello.io" for ip in self.trusted_addresses]
+            await asyncio.to_thread(write_hosts_file, hosts, "\n".join(lines) + "\n", self.uid, self.gid)
+            args += ["--mount", f"type=bind,src={hosts},dst=/etc/hosts,readonly"]
+        elif role == "trusted":
             for ip in self.trusted_addresses:
                 args += ["--add-host", "zello.io:" + ip]
         for source, destination, readonly in self.extra_mounts.get(role, ()):

@@ -106,7 +106,9 @@ Good to know:
 
 ## 5. Digital bridges
 
-A bridge links your AllStar node to a digital mode: DMR, YSF, P25, NXDN, M17, D-Star, Zello, QSO One Beacon and EchoLink-style paths. D-Star needs a USB AMBE stick (such as a DVstick-30 or ThumbDV) plugged into the node; pick **D-Star (USB AMBE stick)** in **+ Add Bridge**. You do not need any bridge to use ASR.
+A bridge links your AllStar node to a digital mode: DMR, YSF, P25, NXDN, M17, D-Star, Zello, QSO One Beacon and EchoLink-style paths. D-Star needs a USB AMBE stick (such as a DVstick-30 or ThumbDV) plugged into the node; pick **D-Star (USB AMBE stick)** in **+ Add Bridge**. Zello needs your own Zello developer credentials (see below). On a Docker node the **Zello** choice in **+ Add Bridge** stays greyed out until the host has been updated once by an administrator (issue #891); after that it works like any other node. You do not need any bridge to use ASR.
+
+**Zello fields.** *Username*, *Password* and *Channel* belong to a dedicated Zello account for the bridge (never one that is also signed in elsewhere). *Developer Issuer* and *Developer Private Key* come from your developer account on Zello's developer site (developers.zello.com): open your developer credentials, copy the issuer value, and paste the private key as PEM text (it starts with `-----BEGIN PRIVATE KEY-----`). Leave *WebSocket Endpoint* as `wss://zello.io/ws`. ASR keeps the password and key in a private file the web page cannot read and never shows them again. On Docker nodes the Zello bridge runs beside your Asterisk container with no other network access except Zello itself; it comes back by itself after a reboot or when the Asterisk container is recreated. **Remove Zello** in Settings undoes the install.
 
 ![Digital Bridge Status cards](images/admin-guide/bridge-cards.png)
 

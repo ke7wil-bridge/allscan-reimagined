@@ -81,7 +81,17 @@ WantedBy=multi-user.target
 
 HOST_DEST = Path("/usr/local/libexec/allscan-reimagined")
 CONTROL_DEST = Path("/usr/local/sbin")
-HOST_FILES = ('asr-provisioning-backend.py', 'asr-container-host-broker.py', 'asr-container-updater.py', 'asr-updater.py', 'asr-container-netns-exec.py', 'asr-container-systemctl.py', 'asr-container-asterisk.py', 'asr-container-bridge-recovery.py', 'asr-container-standard-link.py', 'asr-fixed-bridge-recovery.py', 'asr-node-diagnostics.py', 'asr-bridge-setup-core.py', 'asr-m17-hosts-update.py', 'asr-bridge-setup-m17.py', 'asr-bridge-setup-helper.py', 'asr-bridge-runtime-sources.py', 'asr-bridge-setup-digital.py', 'asr-bridge-setup-digital-render.py', 'asr-bridge-setup-digital-install.py', 'asr-ambe-usb-server.py', 'asr-bridge-endpoint-collisions.py', 'asr-bridge-lifecycle.py', 'asr-bridge-setup-dmr.py', 'asr-bridge-setup-dmr-render.py', 'asr-bridge-setup-dmr-install.py', 'asr-dmr-standalone-admin-adapter.py', 'asr-dmr-net-networks.py', 'asr_kick_admin.py', 'asr-bridge-kick-filter.py', 'asr-bridge-kick-filter-setup.py', 'asr-host-bridge-clients.py', 'asr-maintenance-coordinator.py', 'asr-maintenance-adapters.py', 'asr-maintenance-writer.py', 'asr-maintenance-reboot-proof.py', 'asr-maintenance-m17-adapter.py', 'asr-maintenance-m17-proof.py', 'asr-maintenance-status.py', 'asr-echolink-setup.py')
+# Zello's isolated runtime (#891) lives in a staged subdirectory that only the
+# root host install creates. Refresh it only where it already exists.
+ZELLO_DIR = HOST_DEST / "zello-isolated"
+ZELLO_PREFIX = "zello-isolated."
+ZELLO_SCRIPTS = ("asr-zello-service-manager.py", "asr-zello-service-peer.py", "asr-zello-channel-proxy.py",
+                 "asr-zello-channel-adapter.py", "asr-zello-dashboard-stage.py", "asr-zello-namespace-transport.py",
+                 "asr-zello-usrp-adapter.py", "asr-zello-runtime-supervisor.py", "asr-zello-docker-pair.py",
+                 "asr-zello-pair-lifecycle.py", "asr-zello-egress.py")
+ZELLO_UNIT = "allscan-reimagined-zello-isolated.service"
+ZELLO_NAMES = tuple(ZELLO_PREFIX + name for name in (*ZELLO_SCRIPTS, ZELLO_UNIT))
+HOST_FILES = ('asr-provisioning-backend.py', 'asr-container-host-broker.py', 'asr-container-updater.py', 'asr-updater.py', 'asr-container-netns-exec.py', 'asr-container-systemctl.py', 'asr-container-asterisk.py', 'asr-container-bridge-recovery.py', 'asr-container-standard-link.py', 'asr-fixed-bridge-recovery.py', 'asr-node-diagnostics.py', 'asr-bridge-setup-core.py', 'asr-m17-hosts-update.py', 'asr-bridge-setup-m17.py', 'asr-bridge-setup-helper.py', 'asr-bridge-runtime-sources.py', 'asr-bridge-setup-digital.py', 'asr-bridge-setup-digital-render.py', 'asr-bridge-setup-digital-install.py', 'asr-ambe-usb-server.py', 'asr-bridge-endpoint-collisions.py', 'asr-bridge-lifecycle.py', 'asr-bridge-setup-dmr.py', 'asr-bridge-setup-dmr-render.py', 'asr-bridge-setup-dmr-install.py', 'asr-dmr-standalone-admin-adapter.py', 'asr-dmr-net-networks.py', 'asr_kick_admin.py', 'asr-bridge-kick-filter.py', 'asr-bridge-kick-filter-setup.py', 'asr-host-bridge-clients.py', 'asr-maintenance-coordinator.py', 'asr-maintenance-adapters.py', 'asr-maintenance-writer.py', 'asr-maintenance-reboot-proof.py', 'asr-maintenance-m17-adapter.py', 'asr-maintenance-m17-proof.py', 'asr-maintenance-status.py', 'asr-echolink-setup.py', 'asr-container-zello-dashboard.py', 'asr-bridge-setup-zello.py', 'asr-bridge-setup-zello-install.py', 'asr-bridge-setup-zello-isolated.py')
 CONTROL_FILES = ('asr-bridge-control.py', 'asr-managed-dmr-net-control.py', 'asr-ysf-bridge-control.py', 'asr-p25-bridge-control.py', 'asr-nxdn-bridge-control.py', 'asr-m17-bridge-control.py', 'asr-m17-usrp-connector.py', 'asr-net-bridge-mode-control.py')
 SUPPORT_FILES = ('asr_bridge_status.py',)
 
@@ -1338,7 +1348,7 @@ def safe_archive_members(archive: tarfile.TarFile, destination: Path) -> None:
             raise UpdateError("Rollback backup escaped its volume")
 
 
-def host_inventory(host_files=HOST_FILES, control_files=CONTROL_FILES, support_files=SUPPORT_FILES) -> dict[str, tuple[str, Path, int]]:
+def host_inventory(host_files=HOST_FILES, control_files=CONTROL_FILES, support_files=SUPPORT_FILES, zello_names=()) -> dict[str, tuple[str, Path, int]]:
     # Fixed destinations; never accept a host path from an archive or request.
     groups = (host_files, control_files, support_files)
     names = [name for group in groups for name in group]
@@ -1360,7 +1370,9 @@ def host_inventory(host_files=HOST_FILES, control_files=CONTROL_FILES, support_f
     # server; releases before #708 do not ship the bridge-path Kick filter.
     required_hosts = tuple(name for name in HOST_FILES
                            if name not in {"asr-host-bridge-clients.py", "asr-echolink-setup.py", "asr-ambe-usb-server.py",
-                                           "asr_kick_admin.py", "asr-bridge-kick-filter.py", "asr-bridge-kick-filter-setup.py"}
+                                           "asr_kick_admin.py", "asr-bridge-kick-filter.py", "asr-bridge-kick-filter-setup.py",
+                                           "asr-bridge-setup-zello.py", "asr-bridge-setup-zello-install.py",
+                                           "asr-bridge-setup-zello-isolated.py", "asr-container-zello-dashboard.py"}
                            and name not in maintenance_hosts)
     if not all(set(required) <= set(actual) for required, actual in zip((required_hosts, required_controls, SUPPORT_FILES), groups)):
         raise UpdateError("Release host inventory removed a required helper")
@@ -1371,6 +1383,14 @@ def host_inventory(host_files=HOST_FILES, control_files=CONTROL_FILES, support_f
         entries[name] = ("payload/scripts/" + name, CONTROL_DEST / ("allscan-reimagined-" + name.removeprefix("asr-").removesuffix(".py")), 0o755)
     for name in support_files:
         entries[name] = ("payload/scripts/" + name, CONTROL_DEST / name, 0o644)
+    if not set(zello_names) <= set(ZELLO_NAMES):
+        raise UpdateError("Invalid release host inventory")
+    for key in zello_names:
+        name = key.removeprefix(ZELLO_PREFIX)
+        if name == ZELLO_UNIT:
+            entries[key] = ("payload/scripts/systemd/" + name, ZELLO_DIR / name, 0o644)
+        else:
+            entries[key] = ("payload/scripts/" + name, ZELLO_DIR / name, 0o755)
     entries["asr-tgif-dmr-proxy.py"] = ("payload/runtime/dmr/asr-tgif-dmr-proxy.py", HOST_DEST / "asr-tgif-dmr-proxy.py", 0o755)
     entries["asr-tgif-standalone-relay.py"] = ("payload/scripts/bridge-relays/asr-tgif-standalone-relay.py", HOST_DEST / "bridge-relays/asr-tgif-standalone-relay.py", 0o755)
     if len({target for _, target, _ in entries.values()}) != len(entries):
@@ -1401,13 +1421,20 @@ def release_inventory(staged: Path, *, local_checkout: bool = False):
         raise UpdateError("Release requires a different host updater infrastructure migration")
     if set(groups) != {"HOST_FILES", "CONTROL_FILES", "SUPPORT_FILES"}:
         raise UpdateError("Release host inventory is incomplete")
-    return host_inventory(*(groups[key] for key in ("HOST_FILES", "CONTROL_FILES", "SUPPORT_FILES")))
+    return host_inventory(*(groups[key] for key in ("HOST_FILES", "CONTROL_FILES", "SUPPORT_FILES")),
+                          zello_names=ZELLO_NAMES if ZELLO_DIR.is_dir() and not ZELLO_DIR.is_symlink() else ())
 
 
 def host_payload(staged: Path, inventory=None, *, local_checkout: bool = False) -> dict[str, bytes]:
     result = {}
-    for name, (relative, target, _) in (inventory or host_inventory()).items():
+    for name, (relative, target, _) in list((inventory or host_inventory()).items()):
         source = staged / (relative.removeprefix("payload/") if local_checkout else relative)
+        if name.startswith(ZELLO_PREFIX) and not source.exists() and not source.is_symlink():
+            # An older release (rollback target) predates these files; leave
+            # the installed ones alone.
+            if inventory is not None:
+                inventory.pop(name, None)
+            continue
         if source.is_symlink() or not source.is_file():
             raise UpdateError("Verified release lacks host helper: " + name)
         # Installed helper parents must already exist and be privileged.
@@ -1476,7 +1503,7 @@ def backup_host_helpers(backup: Path, inventory=None) -> None:
         atomic_host_file(directory / name, content, 0o600)
         manifest[name] = {"mode": target.stat().st_mode & 0o777, "sha256": hashlib.sha256(content).hexdigest()}
     # A complete manifest is the commit point for a usable host backup.
-    locations = {name: ("host" if target.parent == HOST_DEST else "control" if target.parent == CONTROL_DEST and name != "asr_bridge_status.py" and mode == 0o755 else "support" if target.parent == CONTROL_DEST else "relay") for name, (_, target, mode) in inventory.items()}
+    locations = {name: ("host" if target.parent == HOST_DEST else "control" if target.parent == CONTROL_DEST and name != "asr_bridge_status.py" and mode == 0o755 else "support" if target.parent == CONTROL_DEST else "zello" if target.parent == ZELLO_DIR else "relay") for name, (_, target, mode) in inventory.items()}
     atomic_host_file(directory / "manifest.json", json.dumps({"schema": 1, "files": manifest, "locations": locations}, sort_keys=True).encode(), 0o600)
     sync_directory(backup)
     read_host_backup(backup)
@@ -1569,7 +1596,8 @@ def read_host_backup(backup: Path):
     manifest = record["files"]
     locations = record["locations"]
     special = {"asr-container-host-install.py", "asr-tgif-dmr-proxy.py", "asr-tgif-standalone-relay.py"}
-    inventory = host_inventory(*(tuple(name for name, kind in locations.items() if kind == category and name not in special) for category in ("host", "control", "support")))
+    inventory = host_inventory(*(tuple(name for name, kind in locations.items() if kind == category and name not in special) for category in ("host", "control", "support")),
+                              zello_names=tuple(name for name, kind in locations.items() if kind == "zello"))
     if set(manifest) != set(inventory) or set(locations) != set(inventory):
         raise UpdateError("Invalid host helper backup inventory")
     contents = {}
