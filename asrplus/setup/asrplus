@@ -169,6 +169,23 @@ def run(command: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, capture_output=True, text=True, check=False, timeout=30, **kwargs)
 
 
+def remove_member_account() -> bool:
+    """Delete the member account; if it is still logged in, end its sessions and retry for a few seconds."""
+    result = run(["userdel", MEMBER_USER])
+    if result.returncode == 0:
+        return True
+    run(["pkill", "-KILL", "-u", MEMBER_USER])
+    for _ in range(10):  # the killed sessions take a moment to go away
+        time.sleep(0.5)
+        result = run(["userdel", MEMBER_USER])
+        if result.returncode == 0:
+            return True
+    reason = (result.stderr or result.stdout or "").strip().splitlines()
+    print(f"The '{MEMBER_USER}' account could not be removed ({reason[-1] if reason else 'no reason given'}). "
+          "Everything else was removed; delete that account by hand if you want it gone.")
+    return False
+
+
 def systemctl(*args: str) -> None:
     if SYSTEM:
         result = run(["systemctl", *args])
@@ -887,9 +904,7 @@ def off(args) -> int:
     for item in (AUTHORIZED, SUDOERS):
         path(item).unlink(missing_ok=True)
     if SYSTEM and current == "member":
-        if run(["userdel", MEMBER_USER]).returncode != 0:  # still logged in: end its sessions, then retry
-            run(["pkill", "-KILL", "-u", MEMBER_USER])
-            run(["userdel", MEMBER_USER])
+        remove_member_account()
     removed = [NETWORK, INTEGRITY, ROLE, AGENT_CONFIG, MASTER_KEY, MASTER_KEY + ".pub",
                KNOWN_HOSTS, COMMAND_KEY, KEY_ID_FILE, ENROLL_OPEN, JOIN_STATE,
                "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json", MASTER_SIGNING_KEY,
