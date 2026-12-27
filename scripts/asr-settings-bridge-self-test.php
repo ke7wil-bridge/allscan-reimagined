@@ -1087,7 +1087,10 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
     check(!preg_match('/brandmeister/i', $catalogCode), $catalogName . ': a BrandMeister server is in the DMR server lists.');
     static $catalogCopy = 0;
     $catalogCopy++;
-    eval(str_replace('function asrSettingsDmrServerCatalog()', 'function asrSettingsDmrServerCatalogUnderTest' . $catalogCopy . '()', $catalogCode));
+    $catalogTemp = tempnam(sys_get_temp_dir(), 'asr-catalog-');
+    file_put_contents($catalogTemp, "<?php\n" . str_replace('function asrSettingsDmrServerCatalog()', 'function asrSettingsDmrServerCatalogUnderTest' . $catalogCopy . '()', $catalogCode));
+    require $catalogTemp;
+    unlink($catalogTemp);
     $catalogLists = call_user_func('asrSettingsDmrServerCatalogUnderTest' . $catalogCopy);
     check(array_keys($catalogLists) === array('freedmr', 'dmrplus', 'systemx', 'amcomm', 'adn'), $catalogName . ': unexpected networks in the DMR server lists (TGIF, VKDMR and Custom have none).');
     foreach($catalogLists as $catalogNetwork => $catalogEntries) {
