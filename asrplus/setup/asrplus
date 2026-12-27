@@ -61,6 +61,7 @@ JOIN_PREFIX, APPROVE_PREFIX = "ASRPLUS-JOIN-1:", "ASRPLUS-OK-1:"
 # refuse them) until the operator turns them on in the Bans page.
 ACTIONS = ["connect", "disconnect", "ban", "unban", "ban-list", "schedule-set"]
 MARK = "asrplus-member:"
+APPROVAL_TTL = 3600 + 300  # an approval is good for the hour the master keeps enrollment open (plus a little clock slack)
 
 
 def member_actions(bridge_control: bool) -> list[str]:
@@ -375,10 +376,12 @@ def update_order_note(hub: str) -> None:
               "To add it, tick it on the Updates page and set its place in the order.")
 
 
-def approve(args) -> int:
+def approve_join(join: dict) -> dict:
+    """Approve a decoded join code on the master. Returns the label, node, hub id,
+    whether bridge control is on and the approval code for the member (public data:
+    the master's public key; the command key never leaves the master)."""
     require_root()
     payload = network()
-    join = decode(JOIN_PREFIX, args.code)
     node, host_key, address = str(join.get("node", "")), str(join.get("hostKey", "")), str(join.get("address", ""))
     check_node(node)
     label = check_label(str(join.get("label") or f"Node {node}"))
@@ -412,37 +415,20 @@ def approve(args) -> int:
     refresh_capacity()
     master_public = " ".join(Path(str(path(MASTER_KEY)) + ".pub").read_text(encoding="utf-8").split()[:2])
     controller = next(entry for entry in payload["hubs"] if entry.get("controller"))
-    print(f"Approved {label} (node {node}). On that node, within one hour, run:")
-    print(f"  sudo asrplus finish {encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'masterKey': master_public, 'network': payload['name'], 'controllerNode': controller['node'], 'bridgeControl': bridge_control})}")
-    update_order_note(hub)
-    return 0
+    approval = encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'masterKey': master_public, 'network': payload['name'],
+                                       'controllerNode': controller['node'], 'bridgeControl': bridge_control,
+                                       'approvedAt': int(time.time())})
+    return {"label": label, "node": node, "hub": hub, "bridgeControl": bridge_control, "approval": approval}
 
 
-def remove(args) -> int:
+def approve(args) -> int:
     require_root()
-    payload = network()
-    target = str(args.node)
-    entry = next((item for item in payload["hubs"] if target in {item["node"], item["id"]}), None)
-    if entry is None or entry.get("controller"):
-        raise SetupError(f"{target} is not a member of this network")
-    hub = entry["id"]
-    payload["hubs"] = [item for item in payload["hubs"] if item["id"] != hub]
-    integrity = read_json(INTEGRITY) or {"hubs": {}}
-    integrity.get("hubs", {}).pop(hub, None)
-    kept = known_hosts_without(entry.get("address", ""))
-    write(KNOWN_HOSTS, "".join(line + "\n" for line in kept), 0o600)
-    save_network(payload)
-    write_json(INTEGRITY, integrity, 0o600)
-    for leftover in (f"{KEYS}/{hub}.key", f"{ENROLL}/{hub}", f"{REMOTE_STATUS}/{hub}.json",
-                     f"{POLICY_STORE}/{hub}.json"):
-        path(leftover).unlink(missing_ok=True)
-    refresh_capacity()
-    print(f"Removed {entry['label']} (node {entry['node']}). The master no longer talks to it; "
-          "on that node run 'sudo asrplus off --yes' to finish.")
+    result = approve_join(decode(JOIN_PREFIX, args.code))
+    print(f"Approved {result['label']} (node {result['node']}). On that node, within one hour, run:")
+    print(f"  sudo asrplus finish {result['approval']}")
+    update_order_note(result["hub"])
     return 0
 
-
-# ---------------------------------------------------------------- member
 
 def join(args) -> int:
     require_root()
@@ -466,7 +452,8 @@ def join(args) -> int:
                             "bridgeControl": args.allow_bridge_control}, 0o600)
     print("Remote bridge control is " + ("ON" if args.allow_bridge_control else "OFF") + " for this member.")
     print("Copy this join code to the master and run there:")
-    print(f"  sudo asrplus approve {encode(JOIN_PREFIX, {'node': node, 'address': address, 'label': label, 'hostKey': host_key, 'bridgeControl': args.allow_bridge_control})}")
+    # issuedAt and nonce let the master's web page refuse an old code and accept each one once.
+    print(f"  sudo asrplus approve {encode(JOIN_PREFIX, {'node': node, 'address': address, 'label': label, 'hostKey': host_key, 'bridgeControl': args.allow_bridge_control, 'issuedAt': int(time.time()), 'nonce': secrets.token_hex(8)})}")
     return 0
 
 
@@ -501,6 +488,9 @@ def finish(args) -> int:
         raise SetupError(f"that approval is for node {node}, not {state['node']}")
     if not ED25519.fullmatch(master_key):
         raise SetupError("that approval code is damaged; copy the whole line again")
+    approved_at = approval.get("approvedAt")
+    if approved_at is not None and (not isinstance(approved_at, int) or time.time() - approved_at > APPROVAL_TTL):
+        raise SetupError("that approval code is more than an hour old; ask the master to approve this node again")
     bridge_control = state.get("bridgeControl", False)
     approved_bridge_control = approval.get("bridgeControl", False)
     if (not isinstance(bridge_control, bool) or not isinstance(approved_bridge_control, bool)
