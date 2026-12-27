@@ -556,6 +556,38 @@ def test_api_hides_kicked(root: Path) -> None:
     assert json.loads(output) == [["KE7WIL"], ["N0CALL", "W1OLD"], []], output
 
 
+def test_relay_selfcheck() -> None:
+    """A relay whose port was taken by a newer socket must notice and exit."""
+    def bound(port: int = 0) -> socket.socket:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", port))
+        return sock
+    owner = bound()
+    port = owner.getsockname()[1]
+    check = relay.SelfCheck(port, interval=0.0, grace=0.0)
+    # Healthy: the relay's own socket receives the probe.
+    assert check.due(0.0) is False
+    owner.settimeout(1)
+    assert check.seen(owner.recvfrom(4096)[0]), "probe did not reach the relay socket"
+    assert not check.seen(b"YSFD-ordinary-packet") and check.misses == 0
+    # Shadowed: a newer socket on the same port (Docker's proxy) gets the probe.
+    thief = bound(port)
+    shadowed = relay.SelfCheck(port, interval=0.0, grace=0.0)
+    owner.setblocking(False)
+    results = []
+    for i in range(1, 8):
+        results.append(shadowed.due(float(i)))
+        try:
+            shadowed.seen(owner.recvfrom(4096)[0])
+        except BlockingIOError:
+            pass
+    assert shadowed.misses >= 2 and True in results, "a shadowed relay port went unnoticed"
+    thief.close()
+    owner.close()
+    print("relay notices a port taken by another socket: PASS")
+
+
 def main() -> int:
     test_identities()
     with tempfile.TemporaryDirectory(prefix="asr-kick-filter-") as directory:
@@ -567,6 +599,7 @@ def main() -> int:
         test_dstar(root)
         test_relay_process(root)
         test_reflector_relay(root)
+        test_relay_selfcheck()
         test_real_backend_loads()
         test_m17_restarted_once(root)
         test_setup(root)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 import queue
 import select
@@ -448,6 +449,54 @@ class RelayAdmin(admin.KickAdmin):
             "updatedEpoch": int(now), "clients": self.relay.clients(monotonic)}, 0o644)
 
 
+SELFCHECK_PREFIX = b"ASR-RELAY-SELFCHECK-"
+SELFCHECK_INTERVAL = 15.0
+SELFCHECK_GRACE = 3.0
+
+
+class SelfCheck:
+    """Notice when another socket (Docker's published-port proxy) took our port.
+
+    Two sockets can share a UDP port; the newer one gets the packets. After a
+    container restart that is Docker's proxy, and the relay then hears nothing.
+    The relay sends itself a packet and exits when it does not arrive, so the
+    service manager restarts it and it binds again, last.
+    """
+
+    def __init__(self, port: int, interval: float = SELFCHECK_INTERVAL, grace: float = SELFCHECK_GRACE) -> None:
+        self.port, self.interval, self.grace = port, interval, grace
+        self.token = SELFCHECK_PREFIX + os.urandom(6).hex().encode()
+        self.sent_at: float | None = None
+        self.next_at = 0.0
+        self.misses = 0
+
+    def seen(self, packet: bytes) -> bool:
+        if packet != self.token:
+            return False
+        self.sent_at = None
+        self.misses = 0
+        return True
+
+    def due(self, now: float) -> bool:
+        """True when the relay should exit because its port is shadowed."""
+        if self.sent_at is not None and now - self.sent_at > self.grace:
+            self.sent_at = None
+            self.misses += 1
+            if self.misses >= 2:
+                return True
+        if self.sent_at is None and now >= self.next_at:
+            self.next_at = now + self.interval
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.sendto(self.token, ("127.0.0.1", self.port))
+                self.sent_at = now
+            except OSError:
+                pass
+            finally:
+                probe.close()
+        return False
+
+
 def run_relay(args: argparse.Namespace) -> int:
     public = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     public.bind(("0.0.0.0", args.public_port))
@@ -456,8 +505,13 @@ def run_relay(args: argparse.Namespace) -> int:
     print(f"ASR {args.mode.upper()} reflector relay for {args.bridge}: public {args.public_port} "
           f"-> reflector 127.0.0.1:{args.reflector_port}", flush=True)
     last_published = 0.0
+    selfcheck = SelfCheck(args.public_port)
     while True:
         now, wall = time.monotonic(), time.time()
+        if selfcheck.due(now):
+            print(f"ASR relay {args.bridge}: public port {args.public_port} is answered by another socket; "
+                  "exiting so the service rebinds", flush=True)
+            return 70
         if now - last_published >= 1:
             # Kick/Ban are offered only while the reflector is really there.
             kick.poll(healthy=port_listening(args.reflector_port))
@@ -475,6 +529,8 @@ def run_relay(args: argparse.Namespace) -> int:
                 try:
                     packet, address = public.recvfrom(4096)
                 except OSError:
+                    continue
+                if selfcheck.seen(packet):
                     continue
                 relay.from_client(packet, address, now)
             else:
