@@ -62,7 +62,7 @@ HOST_FILES = (
     "asr-maintenance-m17-adapter.py",
     "asr-maintenance-m17-proof.py",
     "asr-maintenance-status.py",
-    "asr-echolink-setup.py", "asr-container-zello-dashboard.py",
+    "asr-echolink-setup.py", "asr-container-zello-dashboard.py", "asr-zello-session-patch.py",
     "asr-bridge-setup-zello.py", "asr-bridge-setup-zello-install.py", "asr-bridge-setup-zello-isolated.py",
 )
 CONTROL_FILES = (
