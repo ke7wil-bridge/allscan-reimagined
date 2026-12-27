@@ -39,6 +39,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 ## 4. Publish (ask Josh first)
 - [ ] Josh confirms publishing. Public and production installs are Josh's browser click.
 - [ ] Before publishing, run the read-only Docker updater preflight on 641890 against the candidate; a refusal (for example the manual EchoLink host service) blocks publishing until resolved.
+- [ ] The preflight does not inspect the candidate. Also compare the updater on 641890 (`sha256sum /usr/local/libexec/allscan-reimagined/asr-container-updater.py`) with the candidate's: if they differ, the update only proceeds when the installed one is rc.1.2 or newer and both declare the same `RECOVERY_CONTRACT`; otherwise reapply the candidate's host side first.
 - [ ] Merge to `main`, then build the package from that exact commit.
 - [ ] Sign it on the build laptop (Josh's owner-only key; see `release-signing/README.md`):
       `bash scripts/asr-sign-release.sh release/`
