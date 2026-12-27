@@ -76,6 +76,32 @@ def sha256_path(path: Path) -> str:
     return digest.hexdigest()
 
 
+SHIPPED_DMR_PROXY = Path("/usr/local/libexec/allscan-reimagined/asr-tgif-dmr-proxy.py")
+
+
+def shipped_proxy_checksum() -> str:
+    """Checksum of the proxy ASR currently ships (root-owned), or ''."""
+    try:
+        details = SHIPPED_DMR_PROXY.lstat()
+        if not stat.S_ISREG(details.st_mode) or details.st_uid not in (0, os.geteuid()) or details.st_mode & 0o022:
+            return ""
+        return sha256_path(SHIPPED_DMR_PROXY)
+    except OSError:
+        return ""
+
+
+def owned_checksum_matches(path: Path, checksum: str) -> bool:
+    """The registered checksum, or - for the DMR proxy only - the shipped proxy.
+
+    An ASR update refreshes the proxy copy inside every existing DMR bridge
+    (asr-reapply.sh) without rewriting the ownership record, so an older bridge
+    would otherwise never be removable: ASR itself wrote that newer file."""
+    actual = sha256_path(path)
+    if actual == checksum:
+        return True
+    return path.name == "asr-tgif-dmr-proxy.py" and actual == shipped_proxy_checksum() != ""
+
+
 def manifest_digest(manifest: dict[str, Any]) -> str:
     encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -571,7 +597,7 @@ def exact_file_remove(
     if path.is_symlink() or not path.is_file():
         errors.append(f"{label} is no longer a safe regular file: {path}")
         return
-    if sha256_path(path) != checksum:
+    if not owned_checksum_matches(path, checksum):
         errors.append(f"{label} changed after registration and was preserved: {path}")
         return
     if required_marker:
@@ -587,7 +613,7 @@ def exact_file_remove(
 
 
 def exact_file_is_owned(path: Path, checksum: str, required_marker: str = "") -> bool:
-    if path.is_symlink() or not path.is_file() or sha256_path(path) != checksum:
+    if path.is_symlink() or not path.is_file() or not owned_checksum_matches(path, checksum):
         return False
     if not required_marker:
         return True
@@ -1999,6 +2025,33 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("shared unit ownership was accepted")
+    # An update refreshes the proxy inside existing DMR bridges; removal must still work.
+    with tempfile.TemporaryDirectory() as proxy_dir:
+        global SHIPPED_DMR_PROXY
+        saved_proxy = SHIPPED_DMR_PROXY
+        try:
+            shipped = Path(proxy_dir) / "shipped-proxy.py"
+            shipped.write_text("new proxy\n", encoding="utf-8")
+            os.chmod(shipped, 0o700)
+            SHIPPED_DMR_PROXY = shipped
+            copy = Path(proxy_dir) / "asr-tgif-dmr-proxy.py"
+            copy.write_text("new proxy\n", encoding="utf-8")
+            old_checksum = hashlib.sha256(b"old proxy\n").hexdigest()
+            assert exact_file_is_owned(copy, old_checksum)
+            errors: list[str] = []
+            exact_file_remove(copy, old_checksum, "Owned file", errors)
+            assert errors == [] and not copy.exists(), errors
+            other = Path(proxy_dir) / "other.py"
+            other.write_text("new proxy\n", encoding="utf-8")
+            errors = []
+            exact_file_remove(other, old_checksum, "Owned file", errors)
+            assert errors and other.exists(), "only the DMR proxy may match the shipped copy"
+            copy.write_text("edited by someone\n", encoding="utf-8")
+            errors = []
+            exact_file_remove(copy, old_checksum, "Owned file", errors)
+            assert errors and copy.exists(), "an edited proxy must be preserved"
+        finally:
+            SHIPPED_DMR_PROXY = saved_proxy
     print("ASR bridge lifecycle self-test: ok")
 
 
