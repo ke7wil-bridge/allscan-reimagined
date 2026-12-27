@@ -286,11 +286,24 @@ check(asrSettingsValidateDeletionPlan($all, [$standardRow], '[]', $multiLifecycl
     && str_contains($error, 'FreeDMR Net Bridge') && str_contains($error, 'nothing was saved'), 'Unposted Net rows must be refused by name: ' . $error);
 check(asrSettingsValidateDeletionPlan($all, array_merge([$standardRow], array_slice($multiRows, 1)),
     json_encode([$multiConfirm['dmr_systemx_net']]), $multiLifecycle, $error) === null, 'A confirmation for the wrong row was accepted.');
-// Other Net modes stay unqualified, with a plain reason.
+// Issue 902: YSF, P25, NXDN and M17 Net rows stay while DMR networks are removed.
 $ysfRow = ['id'=>'ysf_net','mode'=>'ysf','cardType'=>'ysf_net','node'=>'1999','title'=>'YSF Net Bridge'];
-check(asrSettingsValidateDeletionPlan(array_merge($all, [$ysfRow]), array_merge([$standardRow,$ysfRow], array_slice($multiRows, 1)),
-    json_encode([$multiConfirm['dmr_dmrplus_net']]), $multiLifecycle, $error) === null && str_contains($error, 'YSF Net Bridge'),
-    'DMR Net removal beside a YSF Net row was not refused plainly: ' . $error);
+$withYsf = array_merge($all, [$ysfRow]);
+check(is_array(asrSettingsValidateDeletionPlan($withYsf, array_merge([$standardRow,$ysfRow], array_slice($multiRows, 1)),
+    json_encode([$multiConfirm['dmr_dmrplus_net']]), $multiLifecycle, $error, 'custom')),
+    'Removing an inactive DMR network beside a YSF Net row was refused: ' . $error);
+check(asrSettingsValidateDeletionPlan($withYsf, array_merge([$standardRow,$ysfRow], array_slice($multiRows, 0, 4), array_slice($multiRows, 5)),
+    json_encode([$multiConfirm['dmr_custom_net']]), $multiLifecycle, $error, 'custom') === null
+    && str_contains($error, 'Switch the Net Bridge to another network first'),
+    'Removing the active DMR network while others remain must ask to switch first: ' . $error);
+check(asrSettingsNetActiveRemovalProblem($multiRows, [], $multiRows[4], 'custom') === ''
+    && asrSettingsNetActiveRemovalProblem($multiRows, [$ysfRow], $multiRows[4], 'custom') !== ''
+    && asrSettingsNetActiveRemovalProblem($multiRows, [$ysfRow], $multiRows[0], 'custom') === '',
+    'The active DMR network may only go with the last Net row of any mode.');
+ob_start(); asrSettingsUnifiedNetBridgePanel(array_merge($multiRows, [$ysfRow]), 'dmr', [], [], $multiLifecycle, 'custom');
+$ysfHtml = (string)ob_get_clean();
+check(substr_count($ysfHtml, 'class="asr-bridge-delete">Remove') === 5 && str_contains($ysfHtml, 'Switch to another network first.'),
+    'With YSF on the Net Bridge, every inactive DMR network must be removable and the active one must say to switch first.');
 $ysfOnly = asrSettingsValidateDeletionPlan([$standardRow,$ysfRow], [$standardRow], '[{"bridgeId":"ysf_net","owned":false}]',
     ['available'=>true,'bridges'=>['ysf_net'=>['bridgeId'=>'ysf_net','owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64)]]], $error);
 check($ysfOnly === null && str_contains($error, 'YSF, P25, NXDN and M17'), 'YSF Net removal must stay refused in plain words: ' . $error);

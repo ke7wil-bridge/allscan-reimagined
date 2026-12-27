@@ -43,6 +43,7 @@ removes the option and restarts. A failed connect restores the previous group.
 Every saved DMR network is its own Net row on shared node 1999, and Settings draws every row, each with its own Remove button, so no saved row can silently vanish from a Save. Rules:
 
 - Only ASR-owned, managed DMR Net networks can be removed. YSF, P25, NXDN and M17 Net Bridges, and any Net bridge ASR cannot prove it created, are refused with a plain reason naming the bridge.
+- YSF, P25, NXDN and M17 Net rows can stay on the Net Bridge while DMR networks are removed (issue 902). Their rows, node 1999 and the Net mode selection are never touched. Every network except the active one has its own Remove button. The active network runs node 1999, so its Remove button says "Switch to another network first." until it is the last Net row of any mode; Settings and the lifecycle service both refuse it with the same plain reason.
 - Several networks can be removed in one Save. The active network owns node 1999, so it can only go in the same Save as all the others (or after switching to another network); the other rows are queued first and the active one last.
-- Node 1999 and the Net mode selection stay while any Net row remains and go with the last one. Each row's own services, credentials, and files are cleaned by the lifecycle service.
+- Node 1999 and the Net mode selection stay while any Net row of any mode remains and go with the last one. Each row's own services, credentials, and files are cleaned by the lifecycle service.
 - A saved bridge that is missing from a Save with no confirmation is never treated as removed: the Save is refused, names the bridge, and changes nothing.

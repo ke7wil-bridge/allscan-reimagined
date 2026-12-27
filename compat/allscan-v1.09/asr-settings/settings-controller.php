@@ -1305,10 +1305,11 @@ function asrSettingsWriteConfig(&$config, &$error) {
             if($removedNet) {
                 // Managed DMR Net rows only; node 1999 and the mode selection
                 // stay while any Net row remains and go with the last one.
-                $activeNetwork = strtolower((string)($current['netBridgeDmrNetwork'] ?? ''));
-                $activeSurvives = $activeNetwork === '' || count(array_filter($nextNet,
-                    static fn($netRow) => strtolower((string)($netRow['dmrNetwork'] ?? 'tgif')) === $activeNetwork)) > 0;
-                if(!asrSettingsAllManagedDmrNet($currentNet) || !asrSettingsAllManagedDmrNet($nextNet)
+                $activeNetwork = asrSettingsActiveDmrNetwork($currentNet, $current['netBridgeDmrNetwork'] ?? '');
+                $activeSurvives = count(array_filter($nextNet,
+                    static fn($netRow) => ($netRow['cardType'] ?? '') === 'dmr_net'
+                        && strtolower((string)($netRow['dmrNetwork'] ?? 'tgif')) === $activeNetwork)) > 0;
+                if(!asrSettingsAllManagedDmrNet($removedNet)
                     || ($current['netBridgeMode'] ?? '') !== 'dmr' || ($nextNet && !$activeSurvives)) {
                     $error = 'Net Bridge selection changed or shared retirement is not qualified. Reload Settings.';
                     return false;
@@ -2170,10 +2171,32 @@ function asrSettingsBridgeLabel($bridge) {
 function asrSettingsNetRemovalShort($why) {
 	if($why === '') return '';
 	if(strpos($why, 'Select DMR as the Net Bridge mode') === 0) return 'Switch the Net Bridge to DMR first.';
-	if(strpos($why, 'while another Net mode') !== false) return 'Can’t remove while YSF, P25, NXDN or M17 are on the Net Bridge.';
+	if(strpos($why, 'Switch the Net Bridge to another network first') === 0) return 'Switch to another network first.';
 	if(strpos($why, 'is not supported yet') !== false) return 'Can’t be removed here yet.';
 	if(strpos($why, 'cannot prove') !== false) return 'ASR did not create this one, so it stays.';
 	return 'Can’t be removed right now.';
+}
+
+// Name of the DMR network that currently owns the shared Net Bridge. A blank saved
+// value means TGIF when several DMR networks exist, otherwise the only one.
+function asrSettingsActiveDmrNetwork($bridges, $activeNetwork) {
+    $active = strtolower(trim((string)$activeNetwork));
+    if($active !== '') return $active;
+    $dmr = array_values(array_filter((array)$bridges, static fn($r) => is_array($r) && ($r['cardType'] ?? '') === 'dmr_net'));
+    if(count($dmr) === 1) return strtolower((string)($dmr[0]['dmrNetwork'] ?? 'tgif'));
+    return 'tgif';
+}
+
+// The active DMR network runs the shared node 1999, so it can only be removed with
+// the last Net row of any mode. Other (inactive) DMR networks can go at any time.
+function asrSettingsNetActiveRemovalProblem($existingBridges, $remainingBridges, $row, $activeNetwork) {
+    if(!is_array($row) || ($row['cardType'] ?? '') !== 'dmr_net') return '';
+    if(strtolower((string)($row['dmrNetwork'] ?? 'tgif')) !== asrSettingsActiveDmrNetwork($existingBridges, $activeNetwork)) return '';
+    foreach(asrSettingsNetRows($remainingBridges) as $other) {
+        if(($other['id'] ?? '') !== ($row['id'] ?? ''))
+            return 'Switch the Net Bridge to another network first, or remove all the Net networks together. Nothing was changed.';
+    }
+    return '';
 }
 
 function asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $row, $previews) {
@@ -2183,12 +2206,6 @@ function asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $row, $pre
         && (string)($r['node'] ?? '') === '1999';
     if(!$qualified($row))
         return 'Removing “' . $label . '” is not supported yet. Only DMR Net Bridge networks can be removed here; YSF, P25, NXDN and M17 Net Bridges stay. Nothing was saved.';
-    foreach([asrSettingsNetRows($existingBridges), asrSettingsNetRows($nextBridges)] as $set) {
-        foreach($set as $other) {
-            if(!$qualified($other))
-                return 'Removing “' . $label . '” is not supported while another Net mode (' . asrSettingsBridgeLabel($other) . ') shares the Net Bridge. Nothing was saved.';
-        }
-    }
     if(empty($previews[(string)($row['id'] ?? '')]['owned']))
         return 'ASR cannot prove it created “' . $label . '”, so it will not remove it. Nothing was saved.';
     return '';
@@ -2387,7 +2404,7 @@ function asrSettingsDmrServerCatalog() {
 	);
 }
 
-function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
+function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error, $activeNetwork = '') {
 	$error = '';
 	$existing = [];
 	foreach((array)$existingBridges as $bridge) {
@@ -2446,6 +2463,7 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	foreach($missing as $id) {
         if(asrSettingsNetRows([$existing[$id]])) {
             $netProblem = asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $existing[$id], $previews);
+            if($netProblem === '') $netProblem = asrSettingsNetActiveRemovalProblem($existingBridges, $nextBridges, $existing[$id], $activeNetwork);
             if($netProblem !== '') { $error = $netProblem; return null; }
         }
 		$confirmation = $byId[$id];
@@ -3210,7 +3228,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 <?php
 }
 
-function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = []) {
+function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = [], $activeNetwork = '') {
 	$byMode = [];
 	$modeLabels = ['dmr'=>'DMR','ysf'=>'YSF','p25'=>'P25','nxdn'=>'NXDN','m17'=>'M17'];
 	$rowsByMode = [];
@@ -3244,10 +3262,10 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 		</div>
 		<?php foreach($modeLabels as $mode => $label): if(empty($rowsByMode[$mode])) continue; ?>
 		<?php foreach($rowsByMode[$mode] as $netRow): $netTitle = count($rowsByMode[$mode]) > 1 ? trim((string)($netRow['title'] ?? '')) : ''; ?>
-		<?php $rowWhy = $activeMode !== 'dmr' ? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.' : asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []); ?>
+		<?php $rowWhy = $activeMode !== 'dmr' ? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.' : asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []); if($rowWhy === '' && $activeMode === 'dmr') $rowWhy = asrSettingsNetActiveRemovalProblem($bridges, $bridges, $netRow, $activeNetwork); ?>
 		<details class="asr-net-mode-settings"><summary><span><?php echo $netTitle !== '' ? asrSettingsH($netTitle) : $label . ' configuration'; ?></span> <button type="button" class="asr-net-row-remove asr-bridge-delete-style"<?php echo $rowWhy !== '' ? ' disabled title="' . asrSettingsH($rowWhy) . '"' : ''; ?>>Remove</button><?php if($rowWhy !== ''): ?> <small class="asr-net-row-remove-reason"><?php echo asrSettingsH(asrSettingsNetRemovalShort($rowWhy)); ?></small><?php endif; ?></summary>
 			<?php asrSettingsBridgePanel($netRow, $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
-                $activeMode === 'dmr' && asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []) === ''); ?>
+                $activeMode === 'dmr' && $rowWhy === ''); ?>
 		</details>
 		<?php endforeach; ?>
 		<?php endforeach; ?>
@@ -4339,7 +4357,7 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 			$deletionPlan = $isBridgeSave && $saveError === '' ? asrSettingsValidateDeletionPlan(
 				$existingBridges, $bridges,
 				(string)($_POST['bridgeDeletionConfirmations'] ?? ''),
-				$bridgeLifecyclePreviews, $saveError
+				$bridgeLifecyclePreviews, $saveError, (string)($config['netBridgeDmrNetwork'] ?? '')
 			) : null;
 			if($saveError === '' && is_array($deletionPlan)) {
 				foreach(asrSettingsOrderDeletionQueue($deletionPlan['queue'], $existingBridges, (string)($config['netBridgeDmrNetwork'] ?? '')) as $request) {
@@ -4791,7 +4809,7 @@ if($asrTimerSelected !== '') {
 		<div class="asr-bridge-settings-table">
 			<?php foreach($bridgeDisplayRows as $displayRow): ?>
 				<?php if(!empty($displayRow['unifiedNetBridge'])): ?>
-					<?php asrSettingsUnifiedNetBridgePanel($netBridgeRows, strtolower((string)($config['netBridgeMode'] ?? '')), $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews); ?>
+					<?php asrSettingsUnifiedNetBridgePanel($netBridgeRows, strtolower((string)($config['netBridgeMode'] ?? '')), $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews, (string)($config['netBridgeDmrNetwork'] ?? '')); ?>
 				<?php else: ?>
 					<?php asrSettingsBridgePanel($displayRow['bridge'], $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews); ?>
 				<?php endif; ?>
