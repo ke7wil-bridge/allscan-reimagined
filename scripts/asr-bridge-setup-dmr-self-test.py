@@ -619,4 +619,16 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     assert upgraded_control["policy_digest"] == "0" * 64
     assert upgraded_control["kick_tokens"] == {} and upgraded_control["banned_clients"] == {}
 
+# Restarting a crash-looping bridge must clear systemd's start limit first,
+# otherwise the install fails with "Start request repeated too quickly".
+calls = []
+real_sub_run = install.subprocess.run
+install.subprocess.run = lambda argv, **_: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0, "", "")
+try:
+    install.restart_service("asr-dmr-analog-test.service")
+    assert calls == [["systemctl", "reset-failed", "asr-dmr-analog-test.service"],
+                     ["systemctl", "restart", "asr-dmr-analog-test.service"]], calls
+finally:
+    install.subprocess.run = real_sub_run
+
 print("direct DMR managed install/edit/rollback/Kick/Ban: PASS")

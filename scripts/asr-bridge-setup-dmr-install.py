@@ -401,6 +401,20 @@ def asterisk_verify_grant(plan: dict):
     return adapter.install_verify_grant(plan["settings"]["bridge_id"], plan["bridgeNode"])
 
 
+def restart_service(service: str, check: bool = True) -> None:
+    """Restart one unit without tripping systemd's start rate limit.
+
+    Restarting vocoder or MMDVM restarts Analog Bridge too (Requires=), and a
+    crash-looping unit has already used up its start budget.  Without this,
+    systemd answers "Start request repeated too quickly" and the install
+    fails with a bare exit status 1.
+    """
+    subprocess.run(["systemctl", "reset-failed", service], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["systemctl", "restart", service], check=check,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def apply_services(plan: dict, restart_asterisk: bool) -> None:
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     with asterisk_verify_grant(plan):
@@ -411,7 +425,13 @@ def apply_services(plan: dict, restart_asterisk: bool) -> None:
         subprocess.run(["systemctl", "enable", service], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for service in plan["services"]:
-        subprocess.run(["systemctl", "restart", service], check=True,
+        restart_service(service)
+    # A dependency restart also restarts Analog Bridge; make sure the last
+    # one left every unit started instead of rate-limited.
+    for service in plan["services"]:
+        subprocess.run(["systemctl", "reset-failed", service], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["systemctl", "start", service], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     # TGIF may retain the previous connection briefly during a managed
     # replacement.  Allow the old master session to expire and the new proxy
@@ -853,8 +873,7 @@ def _install(root: Path, settings, stage: Path, password: str, *, expected_diges
                     subprocess.run(["systemctl", "enable", service], check=False,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 for service in plan["services"]:
-                    subprocess.run(["systemctl", "restart", service], check=False,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    restart_service(service, check=False)
             else:
                 if asterisk_changed:
                     subprocess.run(["systemctl", "restart", "asterisk.service"], check=True,
