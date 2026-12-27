@@ -4161,6 +4161,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<p id="asr-bridge-order-status" class="asr-visually-hidden" aria-live="polite"></p>
 
 		<button class="asr-setup-bridge-button" type="button"<?php echo $bridgeSetupAvailable ? '' : ' hidden'; ?>>+ Add Bridge</button>
+		<button class="asr-setup-dmr-net-button" type="button"<?php echo $bridgeSetupAvailable ? '' : ' hidden'; ?>>+ Add Another DMR Network</button>
 		<button class="asr-add-bridge-button" type="button">Add Manually Configured Bridge</button>
 		<div class="asr-bridge-setup-panel" data-bridge-setup-panel hidden>
 			<strong>Bridge Setup Wizard</strong>
@@ -5554,6 +5555,25 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		updateSetupMode();
 		setupPanel.hidden = false;
 		setupPanel.scrollIntoView({block:'start'});
+	})();
+	// "Add Another DMR Network": opens the setup form on DMR + Net Bridge with the first network that has no Net Bridge yet.
+	(function() {
+		var button = document.querySelector('.asr-setup-dmr-net-button');
+		if(!button || !setupPanel || !setupMode || !setupPath || !setupDmrNetwork) return;
+		button.addEventListener('click', function() {
+			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
+			var pick = null;
+			Array.prototype.forEach.call(setupDmrNetwork.options, function(option) {
+				if(!pick && option.value !== 'tgif' && installed.indexOf('dmr_' + option.value + '_net') === -1) pick = option.value;
+			});
+			delete setupPanel.dataset.editingManagedDmr;
+			setupMode.value = 'dmr'; setupDmrNetwork.value = pick || 'custom';
+			setupPath.value = 'net';
+			if(setupTitle) delete setupTitle.dataset.userEdited;
+			updateSetupMode();
+			setupPanel.hidden = false;
+			setupPanel.scrollIntoView({block:'start'});
+		});
 	})();
 	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { if(bridgeInstallInProgress) return; setupPanel.hidden = true; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; });
 	document.querySelectorAll('[data-dmr-security-maintenance]').forEach(function(panel) {

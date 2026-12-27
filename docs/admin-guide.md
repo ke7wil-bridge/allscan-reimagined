@@ -135,6 +135,8 @@ Each card shows:
 
 ### Add another DMR network to the Net Bridge
 
+Shortcut: **+ Add Another DMR Network** on the same page opens this form already set to DMR and Net Bridge, with the first network that has no Net Bridge yet. Or do it by hand:
+
 1. Open **Settings**, then **Bridges**, then **+ Add Bridge**.
 2. Set **Bridge** to **DMR**.
 3. Set **DMR Network** to the network you want: FreeDMR, DMR+ / IPSC2, System X, AmComm, VKDMR or ADN / Custom.
