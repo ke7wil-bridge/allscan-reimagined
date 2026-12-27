@@ -144,7 +144,7 @@ Header title | ASR
 
 Press Enter/Return at the logo prompt to use the default ASR logo. After
 installation, **Admin → Reimagined Settings** can change the header title,
-upload a PNG, JPEG, or WebP header logo under 1 MB, configure up to one hundred
+upload a PNG, JPEG, or WebP header logo under 8 MB (the browser shrinks big images), configure up to one hundred
 bridge cards and optional client sources, maintain friendly bridge names, save
 QRZ XML credentials, opt Standard Bridges into fixed-link recovery, import a
 validated YSF reflector list, add persistent custom YSF reflectors, control whether ASR login is required, and roll back to
