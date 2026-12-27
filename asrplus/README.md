@@ -30,20 +30,20 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   `controller/asrplus-update-manager`, the dashboard's Updates page and
   `asrplus update ...`): off by default, master only. Each node shows a status light
   (up to date / update available / updating / update failed / not known yet) built
-  from data the manager already holds, with no extra remote calls. During a rollout the
+  from data the manager already holds, with no extra remote calls. During an update the
   overview also gives each node's `progress` (`step` of `steps`, `label`, `percent`,
   `stopped`, and while it is updating `stepEpoch`/`checkedEpoch`) and the whole
-  rollout's `run.progress` (`percent`, `nodes`, `finished`, `skipped`, `failed`,
+  the update's `run.progress` (`percent`, `nodes`, `finished`, `skipped`, `failed`,
   `currentNode`). Percent counts finished steps only: sending the update, ASR's own
   updater steps, then the check afterwards. The operator picks which
   nodes take part and their order (master first by default, then the members; the operator can reorder); each member's
   signed `fleetUpdates` setting follows that list and the member enforces it.
   A check is one signed release lookup for the whole network (no package
-  download). A rollout pins that release's version and checksum, sends each
+  download). An update pins that release's version and checksum, sends each
   node a signed `asr-update-start`, follows it with `asr-update-observe`, and
   moves on only after the node reports the new ASR version in fresh status for
-  a settling period and the package's own updater reported this rollout's ASRPlus result (updated to the version the node now reports, or already current; a failure holds the node); the master
-  updates itself the same way. Failures hold the rollout (a retry never passes over a failed ASRPlus update; retry, skip,
+  a settling period and the package's own updater reported this update's ASRPlus result (updated to the version the node now reports, or already current; a failure holds the node); the master
+  updates itself the same way. Failures hold the update (a retry never passes over a failed ASRPlus update; retry, skip,
   cancel); pause and an optional window stop new nodes starting. Only final releases roll out unless the operator
   chooses to include beta and release candidates (a node installs exactly the release its master pinned). Traffic does
   not hold an update. It refuses to turn on where another update system runs.
