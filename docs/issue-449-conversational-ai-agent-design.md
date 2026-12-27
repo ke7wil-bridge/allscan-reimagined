@@ -233,7 +233,7 @@ Unverified until a real node: write access to `/etc/allscan-reimagined`, and the
 
 ## M2 status (2026-12-25, built, off by default)
 
-Admin: Menu > Admin > ASR Assist opens a settings dialog (admin only). Signed-in users see an "ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
+Admin: Settings > My Account > ASR Assist settings opens a settings dialog (admin only). Signed-in users see an "ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
 
 - Settings: on/off, provider (Quick answers, a cloud model; a model on your own computer was removed 2026-12-26), model name, and a per-item sharing checklist. Everything is unticked by default; items that do not exist as public/private fields (secrets) cannot be saved.
 - Key: cloud API key is write-only, saved in `/etc/allscan-reimagined/assistant-key.json` (0600), never returned by any API (status only says `keySaved`). A blank field keeps the key; "Remove saved key" deletes it.
@@ -304,3 +304,6 @@ of saying it is not connected.
 - Action replies use plain words ("Adding 641895 to your favorites", "Removing 641895 from your favorites", "Connecting to node N"); no internal action names are spoken or shown.
 - Read aloud, "ASR" is spoken as separate letters ("A S R", "A S R Plus"); the shown text is unchanged (speech text only, node numbers still digit by digit).
 - The settings section is part of the page flow, so the Settings page scrolls as one page (no inner scroll box).
+
+### ASRPlus: the whole network (2026-12-25)
+The ASRPlus dashboard has its own ASR Assist panel that commands any node of the network ("connect 12345 using NODE", "disconnect 12345 from all nodes") through the dashboard's signed control paths, and a Rules > ASR Assist page that sets each node's own ASR Assist (`assistant.json`, never the API key). No model is involved in the ASRPlus panel. See `asrplus/README.md`, "ASR Assist panel".
