@@ -8,7 +8,7 @@
     ['/updates/', '#fast-title', '../fast/'],
   ]
   const moved = MOVED.find(([page, hash]) => location.pathname.endsWith(page) && location.hash === hash)
-  if (moved) { location.replace(new URL(moved[2], location.href).href); return }
+  if (moved) { location.replace(moved[2]); return }
   const root = document.documentElement
   const THEMES = ['standard', 'dark', 'light', 'ocean', 'matrix']
   const read = (key, fallback) => { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }

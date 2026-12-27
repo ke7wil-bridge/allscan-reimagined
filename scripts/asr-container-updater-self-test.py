@@ -337,13 +337,31 @@ def exercise_public_candidate(up, root: Path) -> None:
             except up.UpdateError:return
             raise AssertionError("Unqualified public candidate accepted")
         assert check()["consumerMarkers"]==markers
-        veto(None);veto(dict(offer,sha256="b"*64));veto(files={worker.name:b"old worker"})
+        veto(None);veto(dict(offer,sha256="b"*64));veto(files={worker.name:b"old worker"});veto(files={})
+        newer=worker_bytes+b"\n# newer release\n"
+        assert check(files={worker.name:newer})["consumerMarkers"]==markers
+        line=f"\nRECOVERY_CONTRACT = {up.RECOVERY_CONTRACT}\n".encode();assert newer.count(line)==1
+        veto(files={worker.name:newer.replace(line,f"\nRECOVERY_CONTRACT = {up.RECOVERY_CONTRACT+1}\n".encode())})
+        veto(files={worker.name:newer.replace(line,b"\n")})
         unit.write_bytes(unit_bytes.replace(up.PUBLIC_ECHOLINK_STOP_POLICY,b"",1));veto();unit.write_bytes(unit_bytes)
         first=producer/up.ECHOLINK_DOCKER_FILES[0];original=first.read_bytes();first.write_bytes(b"modified");veto();first.write_bytes(original)
         hold.return_value={"foreign":True};veto();hold.return_value=None
         svc.return_value=dict(state,NRestarts="1");veto();svc.return_value=state
         sandbox.side_effect=up.UpdateError("read-only");veto();sandbox.side_effect=None
         assert check()["hold"]["sha256"]==offer["sha256"]
+
+
+def exercise_recovery_contract(up):
+    """Changing how recovery state is written or read needs a deliberate review."""
+    import hashlib, inspect as source_of
+    names = ("write_transaction", "read_transaction", "recover_transaction",
+             "validate_public_authority_hold", "validate_public_authority_record",
+             "validate_echolink_snapshot_record", "backup_host_helpers", "read_host_backup",
+             "restore_host_helpers", "create_backup", "restore_backup")
+    digest = hashlib.sha256("".join(source_of.getsource(getattr(up, n)) for n in names).encode()).hexdigest()
+    assert (up.RECOVERY_CONTRACT, digest) == (1, "b22e77fc6c3140b2de0c47a50bfd8d4ccd864004a8d43a64944d830d3ac12521"), (
+        f"Recovery state handling changed ({digest}). If an older worker's journal or backup can no longer "
+        "be recovered, raise RECOVERY_CONTRACT; then update this pin.")
 
 
 def exercise_public_admission(up, root):
@@ -838,6 +856,7 @@ def main() -> int:
         exercise_public_completion(up)
         exercise_public_failure_evidence(up)
         exercise_public_activity(up)
+        exercise_recovery_contract(up)
         exercise_public_admission(up,root)
         exercise_public_write_access(up,root)
         exercise_clear_resolved_failed_units(up,root)

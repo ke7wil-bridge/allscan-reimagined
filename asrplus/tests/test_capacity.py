@@ -291,10 +291,18 @@ class Service(unittest.TestCase):
             time.sleep(0.02)
 
         def ask(raw: bytes) -> dict:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
-                sock.connect(str(path))
-                sock.sendall(raw)
-                return json.loads(sock.recv(4096))
+            # The socket file appears at bind(), a moment before listen(); retry until it accepts.
+            for attempt in range(100):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+                    try:
+                        sock.connect(str(path))
+                    except (ConnectionRefusedError, FileNotFoundError):
+                        if attempt == 99:
+                            raise
+                        time.sleep(0.02)
+                        continue
+                    sock.sendall(raw)
+                    return json.loads(sock.recv(4096))
 
         request = {"channel_id": "c9", "identity": "2001", "identity_verified": True, "ingress": "native",
                    "operation": "reserve", "runtime_generation": "g1", "token": "t9"}
