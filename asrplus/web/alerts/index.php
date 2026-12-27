@@ -3,7 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
 require dirname(__DIR__) . '/asrplus-shell.php';
 
-$ok = asrplus_settings_page_begin('alerts/', 'Alerts', 'Get a message when a node stops reporting, fills up or drops a station. Off unless you turn it on.', 'The Alerts page needs an ASR administrator account.');
+$ok = asrplus_settings_page_begin('alerts/', 'Alerts & email', 'Get a message when a node stops reporting, fills up or drops a station. Off unless you turn it on.', 'The Alerts page needs an ASR administrator account.');
 if ($ok): ?>
   <section class="panel" aria-labelledby="alerts-title">
     <h2 id="alerts-title">Alerts</h2>

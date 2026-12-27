@@ -246,19 +246,28 @@ result. A queued request is not proof that the digital network accepted it.
 
 ### 4.5 Menu
 
-The menu groups pages under Reports, Rules, Alerts & email, Updates, and Theme.
-Preferences controls browser-only display choices. Open ASR returns to the
+The menu has Dashboard, ASR Assist (when its page is installed), Nodes (when
+its page is installed), and the groups below. The page you are on is the
+headline; above it the header shows "your network > group". Pages of the same
+group are chips under the header; a page that has several sections (Reports,
+Alerts & email) shows an "On this page" row instead. Preferences (under
+Appearance) controls browser-only display choices. Open ASR returns to the
 ordinary ASR dashboard.
 
 [screenshot: ASRPlus menu with all groups open]
 
 | Group | Pages |
 | --- | --- |
-| Reports | Today so far, Daily reports, Graphs, Station history, Activity log, Download |
-| Rules | Capacity limit, Idle disconnect, Whitelist & exemptions, Bans, DTMF buttons, Shared Favorites, Schedules |
-| Alerts & email | Alerts, Where to send, Report email, Recent messages |
-| Updates | Rolling updates, Recent activity, Settings backups |
-| Theme | Logo & name and the colour themes |
+| Reports | Today so far, Daily reports, Graphs, Station history, Who pressed what (activity log), Download |
+| Who can connect | Station limit, Idle disconnect, Always allowed, Bans |
+| Shared with every node | Keypad (DTMF) buttons, Shared Favorites, Schedules, Live talker updates |
+| Alerts & email | Alerts, Where to send, Report email, Settings change check, Recent messages |
+| Updates & backups | Update all nodes, Settings backups |
+| Appearance | Theme (five colour themes), Logo & name, Preferences |
+
+Old addresses still work: the old `capacity/#idle-title`, `capacity/#exempt-title`
+and `updates/#fast-title` links open the new Idle disconnect, Always allowed and
+Live talker updates pages.
 
 Every page needs an ASR administrator account. Every optional feature on these
 pages is **off by default** and does nothing until you turn it on.
@@ -273,7 +282,7 @@ browser's time zone.
 
 [screenshot: Reports, Today so far]
 
-**Activity log** (Reports > Activity log) lists every button pressed on the
+**Activity log** (Reports > Who pressed what) lists every button pressed on the
 ASRPlus pages: which ASR account pressed it, when, which hub or node, and what
 happened. The result is one of **done**, **queued** (accepted, not yet
 confirmed), **failed**, **refused**, or **uncertain**. Pick a date range, or
@@ -296,7 +305,7 @@ The capacity limit is **off by default**. It limits ordinary stations on each
 selected node before a new link is admitted. The network's own nodes and
 configured bridge nodes do not consume a slot.
 
-1. Open **Rules > Capacity limit**.
+1. Open **Who can connect > Station limit**.
 2. Select the nodes and limit.
 3. Choose count-only or enforce.
 4. Review the exact app_rpt change shown for each node.
@@ -315,8 +324,7 @@ security refusal.
 
 ### 5.2 Whitelist and exemptions
 
-Whitelist sharing is **off by default**. Open **Rules > Whitelist &
-exemptions** to list bridge nodes and optional allowed stations. The network's
+Whitelist sharing is **off by default**. Open **Who can connect > Always allowed** to list bridge nodes and optional allowed stations. The network's
 own nodes are always exempt.
 
 1. List each bridge node. Bridges are always exempt.
@@ -337,7 +345,7 @@ from idle disconnect.
 
 Idle disconnect is **off by default** and requires the capacity engine.
 
-1. Open **Rules > Idle disconnect**.
+1. Open **Who can connect > Idle disconnect**.
 2. Start with **Watch only**.
 3. Set the first and second utilization thresholds and idle times.
 4. Review the protected nodes, minimum interval, and hourly maximum.
@@ -354,7 +362,7 @@ maintenance lock, or mismatched ledger stops action. Use
 The Update Manager on the master rolls a signed ASR release out to the nodes one
 at a time. Rolling updates are **off by default**.
 
-1. Open **Updates > Rolling updates**.
+1. Open **Updates & backups > Update all nodes**.
 2. Turn the feature on for the participating nodes.
 3. The master is first by default, then the members. Reorder them if you
    need a different rollout order. Each node shows a light: green up to date,
@@ -410,7 +418,7 @@ listed.
 
 Network ban sharing is **off by default**.
 
-1. Open **Rules > Bans**.
+1. Open **Who can connect > Bans**.
 2. Turn **Share bans with every node** on and save.
 3. Under **Ban a station**, choose **Callsign** or **Node number**, who, how
    long, and (node bans only) an optional reason.
@@ -432,7 +440,7 @@ setting is off refuses the network ban.
 
 Shared DTMF buttons are **off by default**.
 
-1. Open **Rules > DTMF buttons**.
+1. Open **Shared with every node > Keypad (DTMF) buttons**.
 2. Import one node's current ASR buttons if desired.
 3. Add, remove, and order up to 24 buttons. A command starts with `*` and
    uses only 0-9, A-D, `*`, `#` and `;`.
@@ -448,7 +456,7 @@ locally while sharing is on are replaced by the next master save.
 
 Shared Favorites are **off by default**.
 
-1. Open **Rules > Favorites**.
+1. Open **Shared with every node > Shared Favorites**.
 2. Review each node's fingerprint and state: in sync, differs, or offline.
 3. When lists differ, open reconciliation.
 4. Select the winning entries or choose one complete node list.
@@ -498,7 +506,7 @@ report once, and retries a failed send for two hours.
 
 [screenshot: Report email settings]
 
-The **settings file guard** (Alerts & email > Alerts, **Settings file guard**)
+The **settings file guard** (Alerts & email > **Settings change check**)
 is **off by default** and needs Alerts to be on. List up to 20 files, one full
 path per line under `/etc` or `/opt`; the page suggests the Asterisk and ASR
 configuration files. It checks them about once a minute and sends an alert when
@@ -512,7 +520,7 @@ the change is intended.
 ### 5.10 Live talker updates
 
 Live talker updates are **off by default**. Turn them on under
-**Updates > Live talker updates** (**Follow talkers as they change**, then Save).
+**Shared with every node > Live talker updates** (**Follow talkers as they change**, then Save).
 Normally the dashboard learns who is talking each time it asks a node for its
 status. When enabled, the master opens one extra read-only feed to each member;
 only who is talking and who is linked is sent early, and commands and settings
@@ -525,7 +533,7 @@ a constrained master.
 
 Automatic settings backups are **off by default** on every node.
 
-1. Open **Updates > Settings backups**.
+1. Open **Updates & backups > Settings backups**.
 2. Enable the required nodes.
 3. Set the node-local backup hour and retention from 1 to 30 copies.
 4. Verify each node shows a current backup and local timestamp.
@@ -583,7 +591,7 @@ directly.
 
 The custom logo and name are **off by default**.
 
-1. Open **Theme > Logo & name**.
+1. Open **Appearance > Logo & name**.
 2. Choose a PNG, JPEG, or WebP no larger than 10 MB.
 3. Set the display name if it should differ from the network name.
 4. Turn branding on.
@@ -688,7 +696,7 @@ member to rotate its command key after suspected exposure.
 
 ### 8.5 Rolling update is held
 
-1. Open **Updates > Recent activity**.
+1. Open **Updates & backups > Update all nodes** and read **What happened**.
 2. Identify whether the node is offline, busy with another maintenance owner,
    missing an approved release, or failed its post-update health check.
 3. Correct that condition on the node.

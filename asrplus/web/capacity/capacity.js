@@ -1,7 +1,16 @@
 'use strict';
 // Capacity limit page. Every value from the server is shown with textContent.
 (() => {
-  const $ = (id) => document.getElementById(id);
+  // This script serves the Station limit, Idle disconnect and Always allowed pages; a page
+  // holds only its own sections, so an element that is not on this page is a detached stand-in
+  // and the code for the other sections simply has nothing to show or send.
+  const ghosts = {};
+  const has = (id) => document.getElementById(id) !== null;
+  const $ = (id) => document.getElementById(id) || (ghosts[id] ||= (() => {
+    const table = document.createElement('table');
+    table.append(document.createElement('tbody'));
+    return table;
+  })());
   let view = null;
   let included = new Set();
   let edited = false;
@@ -20,7 +29,7 @@
       options.headers = { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' };
       options.body = JSON.stringify(body);
     }
-    const response = await fetch('api.php', options);
+    const response = await fetch('../capacity/api.php', options);
     let data;
     try { data = await response.json(); } catch { data = { ok: false, error: 'The server gave no answer.' }; }
     if (!data.ok) throw new Error(data.error || 'Request failed.');
@@ -390,10 +399,11 @@
 
   function render(data) {
     view = data;
-    if (data.recording) renderRecording(data.recording);
-    if (data.idle) renderIdle(data.idle);
-    if (data.exempt) renderExempt(data.exempt);
-    if (data.nodes) renderExemptNodes(data.nodes);
+    // Only the sections that are on this page.
+    if (data.recording && has('rec-on')) renderRecording(data.recording);
+    if (data.idle && has('idle-mode')) renderIdle(data.idle);
+    if (data.exempt && has('exempt-on')) renderExempt(data.exempt);
+    if (data.nodes && has('exempt-nodes')) renderExemptNodes(data.nodes);
     if (!edited) {
       included = new Set(data.nodes.filter((node) => node.included).map((node) => node.id));
       $('limit').value = String(data.limit);

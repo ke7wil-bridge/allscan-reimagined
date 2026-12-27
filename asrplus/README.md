@@ -138,7 +138,7 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   redirects. Settings and secrets stay in `/etc/asrplus/alerts.json` (0600);
   the page only learns whether a secret is set.
 - Network logo and name (`common/asrplus_branding.py`, `setup/asrplus-branding`,
-  `web/logo.php`, the Logo & name page under Theme in the menu): optional, off
+  `web/logo.php`, the Logo & name page under Appearance in the menu): optional, off
   by default, master only, never changes a node. The page takes a PNG, JPEG or
   WebP up to 10 MB and shrinks it in the browser to at most 1536 by 512 pixels;
   the helper then accepts only a plain 8-bit PNG within those limits, decodes
