@@ -57,6 +57,7 @@ from asrplus_command_integrity import (
 
 TALKER_HEARTBEAT_SECONDS = 5
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
+ROLLBACK_ACTIONS = frozenset({"asr-rollback-start", "asr-rollback-observe"})
 CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "bridge-control",
                              "ban", "unban", "ban-list"})
 # The optional capacity limit: restart Asterisk, only when a capacity change waits for it.
@@ -538,12 +539,34 @@ def update_facts(rt: asrplus_runtime.Runtime = asrplus_runtime.NATIVE) -> dict:
                                             if key in record}
     except (OSError, ValueError):
         pass
+    try:
+        import asrplus_rollback
+        # Present even when empty: the master then knows this ASRPlus can roll back.
+        facts["asr_rollback"] = asrplus_rollback.offered(facts["asr_version"], docker=rt.docker).get("version", "")
+    except ImportError:
+        pass
     here = Path(__file__).resolve()
     if Path("/etc/asrplus/adopted.json").exists():
         facts["asrplus_managed"] = "adopted"
     elif here == PACKAGE_AGENT:
         facts["asrplus_managed"] = "package"
     return facts
+
+
+def run_rollback(config: dict, command: dict) -> dict:
+    """One checked rollback command, answered in the Update Manager's own terms."""
+    try:
+        import asrplus_rollback
+    except ImportError as error:
+        raise IntegrityError("ASR rollback is not installed on this node") from error
+    rt = runtime(config)
+    if command["action"] == "asr-rollback-start":
+        reply = asrplus_rollback.queue(update_facts(rt)["asr_version"], command["fromVersion"],
+                                       command["targetVersion"], runtime=rt)
+    else:
+        reply = asrplus_rollback.observe(command["jobId"], runtime=rt)
+    return reply | {"ok": reply["updateState"] not in {"failed", "busy"}, "batchId": command["batchId"],
+                    "targetVersion": command["targetVersion"], "fromVersion": command["fromVersion"]}
 
 
 def policy_paths(config: dict) -> dict:
@@ -894,7 +917,7 @@ COMMAND_BUSY_SECONDS = BRIDGE_WAIT_SECONDS + 60
 
 def execute_once(config: dict, command: dict) -> dict:
     action = command.get("action")
-    if action in UPDATE_ACTIONS:
+    if action in UPDATE_ACTIONS | ROLLBACK_ACTIONS:
         executor, _ = update_modules()
         executor.validate(command, config, int(time.time()))
     elif action in site_actions(config):
@@ -953,6 +976,9 @@ def execute_once(config: dict, command: dict) -> dict:
         rt = runtime(config)
         outcome = broker_update(config, command, runtime=rt) if rt.docker else broker_update(config, command)
         acknowledgment = sign_acknowledgment(outcome, command, integrity["key"], integrity["keyId"])
+    elif action in ROLLBACK_ACTIONS:
+        acknowledgment = sign_acknowledgment(run_rollback(config, command), command,
+                                             integrity["key"], integrity["keyId"])
     elif action in site_actions(config):
         def central(name, payload):
             response = run_ssh(config, name, json.dumps(payload))
