@@ -126,14 +126,18 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   request, stamps arrival time itself, and writes `/var/lib/asrplus/fast-talkers/
   <node>.json`, which the dashboard collector already prefers when fresh. Only the
   talker list and, when the set of linked stations or the current talker changes
-  (at most twice a second), and up to five times a second for five seconds after a connect or
-  disconnect command ran, one full status that the master checks and stores like
+  (at most twice a second), and up to five times a second on a native member for five seconds
+  from the start of a connect or disconnect command, one full status that the master checks and stores like
   a status request, so the connected-stations table follows too. Commands and
   settings keep using signed requests. Commands do not wait for a status request: the
   puller sends each one the moment it is queued, on its own thread per member. On a
   Docker member the watcher follows ASR's talker file through one long `docker exec`
-  instead of a new one every two seconds, and one status starts all its container reads
-  at once. Limits: one feed per member, a full status at
+  instead of a new one every two seconds. While the feed is open it also keeps one read-only
+  `docker exec` open per container (`ContainerReader`): they answer the few fixed file
+  reads and `rpt lstats` a status needs, wait without using the processor, and end with the
+  feed. After a connect or disconnect Asterisk is asked ten times a second for up to
+  about five seconds, and a status goes out when its answer changes and once a second.
+  A status request outside the feed starts all its container reads at once. Limits: one feed per member, a full status at
   most twice a second (built beside the feed, so a slow Asterisk never stalls it),
   frames capped (256 KB talkers, 1 MB status), a stalled feed is dropped after 4 s and
   retried with a growing wait (2 s up to 60 s), and the member ends a feed after ten

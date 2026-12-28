@@ -291,6 +291,131 @@ class ArgvTables(unittest.TestCase):
                 self.rt.updater_argv(op, job)
 
 
+class OpenReads(unittest.TestCase):
+    """The live feed's own open reads into the containers (ContainerReader)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.asterisk = self.base / "asterisk"
+        self.links("2000 192.0.2.1 0 OUT 00:01:02 ESTABLISHED")
+        self.asterisk.chmod(0o755)
+        self.docker = self.base / "docker"
+        # Runs the real link-list script here, and answers the file questions as READ_PHP does.
+        self.docker.write_text(f"""#!{sys.executable}
+import os, sys
+open({str(self.base / "calls")!r}, "a").write(" ".join(sys.argv[1:4]) + "\\n")
+if os.path.exists({str(self.base / "down")!r}):
+    sys.exit(1)
+if "/bin/sh" in sys.argv:
+    script = sys.argv[sys.argv.index("-c") + 1].replace({runtime.ASTERISK!r}, {str(self.asterisk)!r})
+    os.execv("/bin/sh", ["/bin/sh", "-c", script, *sys.argv[sys.argv.index("-c") + 2:]])
+paths = sys.argv[sys.argv.index("--") + 1:]
+for line in sys.stdin:
+    path = paths[2 * int(line)]
+    if "public-status" in path:
+        sys.stdout.write("-1\\n")
+    elif "connected" in path:
+        continue  # never answers
+    else:
+        sys.stdout.write(str(len(path)) + "\\n" + path)
+    sys.stdout.flush()
+""")
+        self.docker.chmod(0o755)
+        runtime._ASTDB.clear()
+        self.addCleanup(runtime._ASTDB.clear)
+        self.rt = runtime.Runtime(True, WEB, AST, docker_bin=str(self.docker))
+        self.reader = runtime.ContainerReader(self.rt, "1998")
+        self.reader.ANSWER_SECONDS = 1.0
+        self.addCleanup(self.reader.close)
+
+    def links(self, *rows: str) -> None:
+        staged = self.base / "staged"
+        staged.write_text("#!/bin/sh\n[ \"$*\" = '-rx rpt lstats 1998' ] || exit 9\n"
+                          + "".join(f"echo '{row}'\n" for row in rows))
+        staged.chmod(0o755)
+        os.replace(staged, self.asterisk)
+
+    def calls(self) -> list[str]:
+        return (self.base / "calls").read_text().splitlines()
+
+    def test_many_reads_use_one_docker_exec_each(self):
+        self.reader.open()
+        for _ in range(5):
+            self.assertEqual(self.reader.file("asr-api", ""), (True, runtime.WEB_FILES["asr-api"]))
+            self.assertEqual(self.reader.file("public-status", ""), (True, None))  # not there: an answer too
+            self.assertIn("2000", self.reader.links("rpt lstats 1998"))
+        self.assertEqual(self.reader.file("talkers", "1998")[1], "/run/allscan-reimagined/astapi-1998.json")
+        self.assertEqual(sorted(self.calls()), sorted([f"exec -i {AST}", f"exec -i {WEB}"]))
+
+    def test_only_this_node_and_the_fixed_questions(self):
+        for name, node in (("passwd", ""), ("talkers", "1997"), ("asr-api", "1997")):
+            self.assertEqual(self.reader.file(name, node), (False, None))
+        self.assertIsNone(self.reader.links("rpt lstats 1997"))
+        self.assertIsNone(self.reader.links("core restart now"))
+        for bad in ("1998; reboot", "$(id)", "", "-1"):
+            with self.assertRaises(runtime.RuntimeUnavailable):
+                self.rt.links_argv(bad)
+        self.assertNotIn("1998", " ".join(self.rt.links_argv("1998")[:-1]))  # an argument, never script text
+        with self.assertRaises(runtime.RuntimeUnavailable):
+            runtime.NATIVE.links_argv("1998")
+
+    def test_a_changed_link_shows_while_following_and_old_answers_are_not_used(self):
+        self.assertEqual(self.reader.signature(), [])
+        self.assertTrue(self.reader.follow(20))
+        self.assertTrue(self.reader.follow(20))  # already going on: not asked twice
+        deadline = time.monotonic() + 3
+        while not self.reader.signature() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.reader.signature(), [["2000", "OUT", "ESTABLISHED"]])
+        self.links()
+        while self.reader.signature() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.reader.signature(), [])
+        self.links("2001 192.0.2.1 0 IN 00:00:01 ESTABLISHED")
+        time.sleep(3)
+        self.assertTrue(self.reader.idle)
+        self.assertIn("2001", self.reader.links("rpt lstats 1998"))
+
+    def test_no_answer_or_no_container_falls_back(self):
+        self.assertEqual(self.reader.file("connected-clients", ""), (False, None))  # it never answers
+        self.assertEqual(self.reader.file("asr-api", ""), (False, None))  # not reopened at once
+        (self.base / "down").touch()
+        down = runtime.ContainerReader(self.rt, "1998")
+        down.ANSWER_SECONDS = 0.3
+        self.addCleanup(down.close)
+        down.open()
+        time.sleep(0.2)
+        self.assertEqual(down.file("asr-api", ""), (False, None))
+        self.assertIsNone(down.links("rpt lstats 1998"))
+        rt = runtime.replace(self.rt, reader=down, runner=lambda argv, stdin: (0, "the usual way", ""))
+        self.assertEqual(rt.asterisk("rpt lstats 1998").stdout, "the usual way")
+        self.assertEqual(rt.read_text("asr-api", ""), "the usual way")
+
+    def test_a_failed_asterisk_answer_is_not_an_empty_link_list(self):
+        self.asterisk.write_text("#!/bin/sh\nexit 1\n")
+        self.assertIsNone(self.reader.links("rpt lstats 1998"))
+
+    def test_closing_ends_both_reads(self):
+        self.reader.open()
+        self.assertIsNotNone(self.reader.links("rpt lstats 1998"))
+        processes = [self.reader.files, self.reader.lister]
+        self.reader.close()
+        self.assertTrue(all(process.returncode is not None for process in processes))
+        self.assertEqual(self.reader.file("asr-api", ""), (False, None))  # and they stay closed
+
+    @unittest.skipUnless(shutil.which("php"), "needs PHP")
+    def test_the_php_side_answers_with_lengths(self):
+        one, two = self.base / "one", self.base / "two"
+        one.write_text("first\nfile\u00e9")
+        two.write_text("0123456789")
+        out = subprocess.run(["php", "-r", runtime.READ_PHP, "--", str(one), "100", str(two), "4",
+                              str(self.base / "none"), "9"], input="1\n0\n2\n7\n", capture_output=True,
+                             text=True, timeout=10).stdout
+        self.assertEqual(out, "4\n0123" + "12\nfirst\nfile\u00e9" + "-1\n-1\n")
+
+
 class DockerUpdates(unittest.TestCase):
     command = {"action": "asr-update-start", "batchId": "a" * 32, "targetVersion": "9.9.9-rc.2",
                "targetSha256": "b" * 64}
@@ -463,6 +588,31 @@ class DockerAgent(unittest.TestCase):
             self.agent.execute_once(self.config, command)
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0].docker)
+
+    def test_the_live_feed_hears_of_a_link_command_before_it_is_done(self):
+        event = self.base / "link-event"
+        config = self.config | {"linkEvent": str(event), "statusCache": str(self.base / "cache")}
+        seen = []
+
+        def native(arguments):
+            seen.append(event.exists())
+            return {"ok": True, "exitCode": 0, "message": ""}
+        command = sign_command({"id": os.urandom(16).hex(), "utc": "2026-01-01T00:00:00Z", "hub": "hub-b",
+                                "localNode": "1998", "action": "connect", "node": "2000", "actor": "t",
+                                "permanent": False}, KEY, "hub-b-k1")
+        with mock.patch.object(self.agent, "execute_native_link", native):
+            self.assertTrue(self.agent.execute_once(config, command)["ok"])
+        self.assertEqual(seen, [True])
+
+    def test_directory_finds_a_name_without_reading_every_line(self):
+        names = self.agent.Directory("2000|W1AW|Newington|CT\n12000|N0NE|Other|TX\r\n2001|SHORT\n2002||Only town|\n")
+        self.assertEqual(names.get("2000", "?"), "W1AW Newington CT")
+        self.assertEqual(names.get("12000", "?"), "N0NE Other TX")
+        self.assertEqual(names.get("2002", "?"), "Only town")
+        for node in ("2001", "200", "N0WEB", "", "2000|W1AW"):
+            self.assertEqual(names.get(node, "?"), "?")
+        self.assertEqual(self.agent.Directory("").get("2000", "?"), "?")
+        self.assertEqual(self.agent.labels(str(self.base / "none")).get("2000", "?"), "?")
 
 
 class DockerInstaller(unittest.TestCase):

@@ -48,6 +48,7 @@ least 2 GB is the practical low end for a small master.
    YSF, P25, NXDN and vocoder emulation can cost more CPU than ASRPlus itself.
 2. Live updates (on by default) add one persistent feed per member. They can be
    turned off on a small master; ordinary status polling continues, a few seconds late.
+   A Docker member keeps two `docker exec` clients open for it, about 30 MB of memory each.
 3. Each open dashboard adds Apache/PHP polling work. Close unattended browser
    sessions on a constrained master.
 4. Reports and automatic backups add short CPU, compression, and disk-write

@@ -13,10 +13,12 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -348,6 +350,26 @@ class Fast(unittest.TestCase):
             ENDPOINT.fast_stream_once, fast.is_on = saved
         self.assertEqual(waits, [4.0, 8.0, 16.0, 32.0, 60.0, 60.0])
 
+    def test_lines_that_arrive_together_are_all_read_at_once(self):
+        source, sink = os.pipe()
+        self.addCleanup(os.close, source)
+        lines = ENDPOINT.feed_lines(source, 0.3, 100)
+        os.write(sink, b"one\ntwo\nthr")
+        began = time.monotonic()
+        self.assertEqual([next(lines), next(lines)], ["one\n", "two\n"])
+        self.assertLess(time.monotonic() - began, 0.2)  # the second did not wait for more to arrive
+        os.write(sink, b"ee\n")
+        self.assertEqual(next(lines), "three\n")
+        self.assertEqual(list(lines), [])  # stalled
+        for text in (b"x" * 101, b"x" * 101 + b"\n"):
+            source2, sink2 = os.pipe()
+            os.write(sink2, text)
+            self.assertEqual(list(ENDPOINT.feed_lines(source2, 0.3, 100)), [])  # oversized
+            os.close(source2)
+            os.close(sink2)
+        os.close(sink)
+        self.assertEqual(list(ENDPOINT.feed_lines(source, 0.3, 100)), [])  # dropped
+
     def test_status_payload_checks(self):
         good = {"schema": 1, "kind": "status", "node": NODE, "status": {"a": 1}}
         self.assertEqual(fast.status_payload(good, NODE), {"a": 1})
@@ -444,7 +466,8 @@ def status(config):
             "current_talker": {{}}, "last_talkers": []}}
 agent.stamped_status = status
 sys.exit(agent.talkers_stream({{"node": {NODE!r}, "talkerStatus": {str(talkers)!r},
-    "authoritativeTalkerCache": {str(cache)!r}, "fastStreamLock": {str(self.root / 'l.lock')!r}}}))
+    "authoritativeTalkerCache": {str(cache)!r}, "fastStreamLock": {str(self.root / 'l.lock')!r},
+    "linkEvent": {str(self.root / 'link-event')!r}}}))
 """)
 
         def set_links(nodes):

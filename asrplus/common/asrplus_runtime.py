@@ -12,6 +12,9 @@ only through the fixed argv tables below:
   for an allowlisted command only.
 - ASR files: ``docker exec <web container> cat <fixed path>`` (read-only), or a
   direct read of ASR's config volume the profile records.
+- While the live feed is open (`ContainerReader`): one open ``docker exec`` per container
+  that answers the same reads again and again, the files above and ``rpt lstats <node>``.
+  Both scripts are fixed, only read, and end when the feed closes their input.
 - ASR helpers: ``docker exec -u www-data <web container> [sudo -n] <helper>``,
   the same way ASR's own web page runs them, so ASR stays the source of truth.
 - ASR updates: ASR's host container updater (``queue`` / ``status <job>``).
@@ -22,9 +25,11 @@ is ever given the Docker socket.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
+import select
 import stat
 import subprocess
 import sys
@@ -80,6 +85,18 @@ FOLLOW_PHP = ('$l="";$e=time()+%d;while(time()<$e){$t=@file_get_contents($argv[1
               'if(@fwrite(STDOUT,strtr($t,"\r\n","  ")."\n")===false)exit;fflush(STDOUT);}'
               'usleep(100000);}' % FOLLOW_SECONDS)
 FOLLOW_FILES = frozenset({"talkers"})
+# Answers "give me file number N" for the fixed files named on its command line (path and
+# size limit), as a length line and the bytes; -1 when the file cannot be read.
+READ_PHP = ('while(($l=fgets(STDIN))!==false){$n=2*(int)$l;'
+            '$t=isset($argv[$n+2])?@file_get_contents($argv[$n+1],false,null,0,(int)$argv[$n+2]):false;'
+            'if(@fwrite(STDOUT,is_string($t)?strlen($t)."\n".$t:"-1\n")===false)exit;fflush(STDOUT);}')
+# Answers "K" with Asterisk's link list K times, a tenth of a second apart. $1 is a checked
+# node number. Each list stands between two marker lines; one that failed has no end marker.
+LINKS_BEGIN, LINKS_END, LINKS_IDLE = "asrplus-links-begin", "asrplus-links-end", "asrplus-links-idle"
+LINKS_ROUNDS = 40
+LINKS_SH = ('while read k; do i=0; while [ "$i" -lt "$k" ]; do echo %s; %s -rx "rpt lstats $1" && echo && echo %s; '
+            'i=$((i+1)); [ "$i" -lt "$k" ] && sleep 0.1; done; echo %s; done'
+            % (LINKS_BEGIN, ASTERISK, LINKS_END, LINKS_IDLE))
 # What one status needs from the containers, read side by side (see Runtime.prefetch).
 STATUS_FILES = (("astdb", False), ("public-status", False), ("connected-clients", False),
                 ("asr-api", False), ("talkers", True))
@@ -120,6 +137,7 @@ class Runtime:
     updater: str = CONTAINER_UPDATER
     runner: object = field(default=None, compare=False, repr=False)
     held: dict | None = field(default=None, compare=False, repr=False)
+    reader: object = field(default=None, compare=False, repr=False)  # a ContainerReader while the feed is open
 
     # ---------------------------------------------------------- argv tables
     def asterisk_argv(self, command: str) -> list[str]:
@@ -156,6 +174,19 @@ class Runtime:
             raise RuntimeUnavailable("That ASR file cannot be followed.")
         path = self.web_file_argv(name, node)[-1]
         return [self.docker_bin, "exec", self.web_container, "php", "-r", FOLLOW_PHP, "--", path]
+
+    def reader_argv(self, node: str) -> list[str]:
+        files = []
+        for name, per_node in STATUS_FILES:
+            files += [self.web_file_argv(name, node if per_node else "")[-1],
+                      str(WEB_FILE_HEAD.get(name, READ_LIMIT))]
+        return [self.docker_bin, "exec", "-i", self.web_container, "php", "-r", READ_PHP, "--", *files]
+
+    def links_argv(self, node: str) -> list[str]:
+        if not self.docker or not NODE_RE.fullmatch(str(node)):
+            raise RuntimeUnavailable("The link list can only be followed for a node number on a Docker node.")
+        return [self.docker_bin, "exec", "-i", self.asterisk_container, "/bin/sh", "-c", LINKS_SH,
+                "asrplus", str(node)]
 
     def updater_argv(self, operation: str, job: str = "") -> list[str]:
         if operation == "queue":
@@ -207,6 +238,10 @@ class Runtime:
     def asterisk(self, command: str, timeout: float = TIMEOUT) -> subprocess.CompletedProcess:
         if self.held and ("asterisk", command) in self.held:
             return self.held[("asterisk", command)].result()
+        if self.reader:
+            text = self.reader.links(command)
+            if text is not None:
+                return subprocess.CompletedProcess([], 0, text, "")
         argv = self.asterisk_argv(command)
         code, out, err = self._run(argv, timeout=timeout)
         return subprocess.CompletedProcess(argv, code, out, err)
@@ -220,6 +255,10 @@ class Runtime:
         """An ASR file's text, or None when it cannot be read. Never writes."""
         if self.held and (name, str(node)) in self.held:
             return self.held[(name, str(node))].result()
+        if self.reader:
+            found, text = self.reader.file(name, str(node))
+            if found:
+                return text
         if not self.docker:
             try:
                 return Path(native_path).read_text(encoding="utf-8", errors="replace")
@@ -260,6 +299,164 @@ class Runtime:
         if reply.get("state") in UPDATE_STATE_MAP:
             reply = reply | {"state": UPDATE_STATE_MAP[reply["state"]]}
         return reply
+
+
+class ContainerReader:
+    """The live feed's own two open reads into the containers of a Docker node.
+
+    A new `docker exec` costs a tenth of a second or more, and most of one small processor.
+    These two stay open while the feed does and wait for a question, so a status needs none.
+    Anything that goes wrong here means "not found", and the caller reads the usual way.
+    """
+
+    ANSWER_SECONDS = 2.0
+    RETRY_SECONDS = 5.0
+    FRESH_SECONDS = 0.3
+
+    def __init__(self, rt: Runtime, node: str):
+        self.rt, self.node = rt, str(node)
+        self.files: subprocess.Popen | None = None
+        self.lister: subprocess.Popen | None = None
+        self.not_before = {"files": 0.0, "lister": 0.0}
+        self.latest: tuple[float, str] | None = None  # when it was asked, and Asterisk's answer
+        self.idle = True
+        self.answered = threading.Condition()
+        self.closed = False
+
+    def open(self) -> None:
+        self._running("files", self.rt.reader_argv(self.node))
+        self._running("lister", self.rt.links_argv(self.node))
+
+    def close(self) -> None:
+        self.closed = True
+        for process in (self.files, self.lister):
+            if process is not None:
+                self._end(process)
+
+    def _end(self, process: subprocess.Popen) -> None:
+        process.kill()
+        process.wait()
+        process.stdin.close()
+        if process.args[3] != self.rt.asterisk_container:
+            process.stdout.close()  # the link list's own thread closes the other one
+
+    def _running(self, which: str, argv: list[str]) -> subprocess.Popen | None:
+        process = getattr(self, which)
+        if process is not None and process.poll() is None:
+            return process
+        if self.closed or time.monotonic() < self.not_before[which]:
+            return None
+        if process is not None:
+            self._end(process)
+        self.not_before[which] = time.monotonic() + self.RETRY_SECONDS
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, bufsize=0)
+        except OSError:
+            return None
+        setattr(self, which, process)
+        if which == "lister":
+            self.idle = True
+            threading.Thread(target=self._listen, args=(process,), name="asrplus-link-lists", daemon=True).start()
+        return process
+
+    # ASR's files
+
+    def file(self, name: str, node: str) -> tuple[bool, str | None]:
+        """(True, text or None) as `read_text` gives it, or (False, None) when this cannot tell."""
+        names = [entry[0] for entry in STATUS_FILES]
+        if name not in names or node not in {"", self.node}:
+            return False, None
+        if name == "astdb":
+            kept = _ASTDB.get(self.rt.web_container)
+            if kept and time.monotonic() - kept[0] < ASTDB_HOLD_SECONDS:
+                return True, kept[1]
+        process = self._running("files", self.rt.reader_argv(self.node))
+        if process is None:
+            return False, None
+        try:
+            process.stdin.write(b"%d\n" % names.index(name))
+            text = self._answer(process.stdout.fileno(), time.monotonic() + self.ANSWER_SECONDS)
+        except (OSError, ValueError):
+            self._end(process)  # its next answer could belong to this question
+            return False, None
+        if name == "astdb" and text:
+            _ASTDB[self.rt.web_container] = (time.monotonic(), text)
+        return True, text
+
+    @staticmethod
+    def _answer(source: int, deadline: float) -> str | None:
+        data, length = bytearray(), None
+        while True:
+            if length is None and b"\n" in data:
+                head, _, rest = bytes(data).partition(b"\n")
+                length, data = int(head), bytearray(rest)
+                if length < 0:
+                    return None
+            if length is not None and len(data) >= length:
+                return bytes(data).decode("utf-8", "replace")
+            if not select.select([source], [], [], max(0.0, deadline - time.monotonic()))[0]:
+                raise ValueError("no answer in time")
+            chunk = os.read(source, 1 << 20)
+            if not chunk:
+                raise ValueError("the container closed the read")
+            data += chunk
+
+    # Asterisk's link list
+
+    def _listen(self, process: subprocess.Popen) -> None:
+        rows, asked = None, 0.0
+        with io.BufferedReader(process.stdout) as lines:
+            for raw in iter(lines.readline, b""):
+                line = raw.decode("utf-8", "replace")
+                word = line.strip()
+                if word == LINKS_BEGIN:
+                    rows, asked = [], time.monotonic()
+                elif word == LINKS_END and rows is not None:
+                    with self.answered:
+                        self.latest, rows = (asked, "".join(rows)), None
+                        self.answered.notify_all()
+                elif word == LINKS_IDLE:
+                    with self.answered:
+                        self.idle = True
+                elif rows is not None:
+                    rows.append(line)
+
+    def follow(self, rounds: int = LINKS_ROUNDS) -> bool:
+        """Ask for the link list again and again for some seconds, unless that is already going on."""
+        process = self._running("lister", self.rt.links_argv(self.node))
+        if process is None:
+            return False
+        with self.answered:
+            if not self.idle:
+                return True
+            self.idle = False
+        try:
+            process.stdin.write(b"%d\n" % rounds)
+        except (OSError, ValueError):
+            process.kill()
+            return False
+        return True
+
+    def links(self, command: str) -> str | None:
+        """Asterisk's answer to `rpt lstats`, at most a moment old; None to ask it the usual way."""
+        if command != f"rpt lstats {self.node}":
+            return None
+        wanted = time.monotonic() - self.FRESH_SECONDS
+        with self.answered:
+            if self.latest and self.latest[0] >= wanted:
+                return self.latest[1]
+        if not self.follow(1):
+            return None
+        with self.answered:
+            if self.answered.wait_for(lambda: self.latest and self.latest[0] >= wanted, self.ANSWER_SECONDS):
+                return self.latest[1]
+        return None
+
+    def signature(self) -> list:
+        """Who is linked and how, without the clocks; changes the moment a link does."""
+        rows = [line.split() for line in (self.latest[1] if self.latest else "").splitlines()]
+        return sorted([row[0], row[-3], row[-1]] for row in rows if len(row) in {5, 6})
 
 
 NATIVE = Runtime()
