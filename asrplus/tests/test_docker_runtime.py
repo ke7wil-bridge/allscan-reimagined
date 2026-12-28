@@ -291,6 +291,81 @@ class ArgvTables(unittest.TestCase):
             second = rt.prefetch("1998", recent)
             self.assertEqual(second.held[("asr-api", "")].result(), "text")
 
+    def test_kept_files_are_read_again_before_they_are_too_old(self):
+        reads = []
+
+        def runner(argv, stdin):
+            reads.append(argv[-1])
+            time.sleep(0.2)
+            return 0, str(len(reads)), ""
+        runtime._ASTDB.clear()
+        self.addCleanup(runtime._ASTDB.clear)
+        rt, recent = runtime.Runtime(True, WEB, AST, runner=runner), {}
+        real = time.monotonic
+        first = rt.prefetch("1998", recent, frozenset({"talkers"}), lambda: "links").held[("asr-api", "")].result()
+        with mock.patch.object(runtime.time, "monotonic", lambda: real() + runtime.RECENT_SECONDS / 2):
+            began = real()
+            again = rt.prefetch("1998", recent, frozenset({"talkers"}), lambda: "links")
+            self.assertEqual(again.held[("asr-api", "")].result(), first)  # not waited for
+            self.assertLess(real() - began, 0.15)
+            time.sleep(0.4)
+            newer = rt.prefetch("1998", recent, frozenset({"talkers"}), lambda: "links")
+            self.assertNotEqual(newer.held[("asr-api", "")].result(), first)
+
+    def test_the_followed_link_list_is_looked_at_last_and_falls_back(self):
+        answers = {"links": None}
+
+        def runner(argv, stdin):
+            if "lstats" in argv[-1]:
+                return 0, "from its own read", ""
+            time.sleep(0.2)
+            answers["links"] = answers.get("next")
+            return 0, "text", ""
+        runtime._ASTDB.clear()
+        self.addCleanup(runtime._ASTDB.clear)
+        rt = runtime.Runtime(True, WEB, AST, runner=runner)
+        answers["next"] = "came up while the files were read"
+        held = rt.prefetch("1998", None, frozenset(), lambda: answers["links"])
+        self.assertEqual(held.asterisk("rpt lstats 1998").stdout, "came up while the files were read")
+        answers["next"] = answers["links"] = None
+        held = rt.prefetch("1998", None, frozenset(), lambda: answers["links"])
+        self.assertEqual(held.asterisk("rpt lstats 1998").stdout, "from its own read")
+
+    def test_link_follow_is_one_fixed_script_for_a_node_number(self):
+        rt = runtime.Runtime(True, WEB, AST)
+        argv = rt.links_follow_argv("1998")
+        self.assertEqual(argv, [runtime.DOCKER, "exec", AST, "/bin/sh", "-c", runtime.LINKS_SH, "asrplus", "1998"])
+        self.assertNotIn("1998", runtime.LINKS_SH)  # the number is an argument, never part of the script
+        for bad in ("1998; reboot", "$(id)", "", "-1"):
+            with self.assertRaises(runtime.RuntimeUnavailable):
+                rt.links_follow_argv(bad)
+        with self.assertRaises(runtime.RuntimeUnavailable):
+            runtime.NATIVE.links_follow_argv("1998")
+
+    def test_link_follow_script_marks_only_complete_answers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            asterisk = Path(folder) / "asterisk"
+            asterisk.write_text('#!/bin/sh\n[ "$*" = "-rx rpt lstats 1998" ] || exit 9\n'
+                                f'echo x >> {folder}/n\n[ "$(wc -l < {folder}/n)" -ne 2 ] || exit 1\n'
+                                'echo "2000 192.0.2.1 0 OUT 00:01:02 ESTABLISHED"\n')
+            asterisk.chmod(0o755)
+            script = runtime.LINKS_SH.replace(runtime.ASTERISK, str(asterisk)).replace(
+                f"-lt {runtime.LINKS_ROUNDS}", "-lt 3")
+            out = subprocess.run(["/bin/sh", "-c", script, "asrplus", "1998"], capture_output=True,
+                                 text=True, timeout=10).stdout.split("\n")
+            self.assertEqual(out.count(runtime.LINKS_BEGIN), 3)
+            self.assertEqual(out.count(runtime.LINKS_END), 2)  # the failed answer has no end
+            follower = load_agent().LinkFollower(["/bin/sh", "-c", script, "asrplus", "1998"])
+            self.assertIsNone(follower.text())
+            follower.keep_running()
+            deadline = time.monotonic() + 5
+            while follower.text() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(follower.signature(), [["2000", "OUT", "ESTABLISHED"]])
+            follower.thread.join(5)
+            time.sleep(follower.FRESH_SECONDS + 0.1)
+            self.assertIsNone(follower.text())  # an old answer is never used
+
     def test_a_status_whose_asterisk_read_fails_still_fails(self):
         def broken(argv, stdin):
             if "lstats" in argv[-1]:
@@ -508,6 +583,21 @@ class DockerAgent(unittest.TestCase):
             self.agent.execute_once(self.config, command)
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0].docker)
+
+    def test_the_live_feed_hears_of_a_link_command_before_it_is_done(self):
+        event = self.base / "link-event"
+        config = self.config | {"linkEvent": str(event), "statusCache": str(self.base / "cache")}
+        seen = []
+
+        def native(arguments):
+            seen.append(event.exists())
+            return {"ok": True, "exitCode": 0, "message": ""}
+        command = sign_command({"id": os.urandom(16).hex(), "utc": "2026-01-01T00:00:00Z", "hub": "hub-b",
+                                "localNode": "1998", "action": "connect", "node": "2000", "actor": "t",
+                                "permanent": False}, KEY, "hub-b-k1")
+        with mock.patch.object(self.agent, "execute_native_link", native):
+            self.assertTrue(self.agent.execute_once(config, command)["ok"])
+        self.assertEqual(seen, [True])
 
 
 class DockerInstaller(unittest.TestCase):

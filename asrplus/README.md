@@ -133,7 +133,9 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   puller sends each one the moment it is queued, on its own thread per member. On a
   Docker member the watcher follows ASR's talker file through one long `docker exec`
   instead of a new one every two seconds, and one status starts all its container reads
-  at once. During those five seconds only Asterisk's link list is read fresh every time;
+  at once. During those five seconds, which start just before the command runs, one
+  `docker exec` runs a fixed read-only loop that repeats `rpt lstats` (about five seconds,
+  then it ends by itself), so a new or dropped link is reported as soon as Asterisk lists it;
   the other container files may be up to three seconds old. Limits: one feed per member, a full status at
   most twice a second (built beside the feed, so a slow Asterisk never stalls it),
   frames capped (256 KB talkers, 1 MB status), a stalled feed is dropped after 4 s and

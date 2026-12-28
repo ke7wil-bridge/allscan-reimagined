@@ -205,7 +205,7 @@ def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
                 yield line
             last_key, last_sent = key, now
         if (links is not None and status is not None and build["thread"] is None
-                and now - last_status >= (LINK_BURST_STEP if hurry and hurry() else STATUS_MIN_SECONDS)):
+                and now - last_status >= (POLL_SECONDS if hurry and hurry() else STATUS_MIN_SECONDS)):
             wanted = json.dumps([links(), frame["snapshot"].get("current_talker")], sort_keys=True)
             if status_key is None:
                 status_key = wanted  # the master's normal requests already cover the start

@@ -236,6 +236,58 @@ class CacheFollower:
         self.fresh.clear()
 
 
+class LinkFollower:
+    """Docker only: Asterisk's link list, several times a second, while a link command settles."""
+
+    FRESH_SECONDS = 0.6
+
+    def __init__(self, argv: list[str]):
+        self.argv = argv
+        self.latest: tuple[float, str] | None = None
+        self.thread: threading.Thread | None = None
+        self.not_before = 0.0
+
+    def keep_running(self) -> None:
+        if (self.thread is None or not self.thread.is_alive()) and time.monotonic() >= self.not_before:
+            self.not_before = time.monotonic() + 1  # one that cannot start is not hammered
+            self.thread = threading.Thread(target=self.run, name="asrplus-link-follower", daemon=True)
+            self.thread.start()
+
+    def run(self) -> None:
+        try:
+            with subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True, errors="replace") as process:
+                rows: list[str] | None = None
+                for line in process.stdout:
+                    word = line.strip()
+                    if word == asrplus_runtime.LINKS_BEGIN:
+                        rows = []
+                    elif word == asrplus_runtime.LINKS_END and rows is not None:
+                        self.latest, rows = (time.monotonic(), "".join(rows)), None
+                    elif rows is not None:
+                        rows.append(line)
+        except OSError:
+            pass
+
+    def text(self) -> str | None:
+        """The newest complete answer, or None when there is none from the last moment."""
+        held = self.latest
+        return held[1] if held and time.monotonic() - held[0] <= self.FRESH_SECONDS else None
+
+    def signature(self) -> list:
+        """Who is linked and how, without the clocks; changes the moment a link does."""
+        rows = [line.split() for line in (self.text() or "").splitlines()]
+        return sorted([row[0], row[-3], row[-1]] for row in rows if len(row) in {5, 6})
+
+
+def link_follower(config: dict) -> LinkFollower | None:
+    try:
+        rt = runtime(config)
+        return LinkFollower(rt.links_follow_argv(str(config["node"]))) if rt.docker else None
+    except asrplus_runtime.RuntimeUnavailable:
+        return None  # the talkers still flow; each status says what is wrong
+
+
 def modified(path: Path) -> int:
     try:
         return path.stat().st_mtime_ns
@@ -730,7 +782,8 @@ def stamped_status(config: dict) -> dict:
         recent = config.get("recentReads")  # only while statuses follow a link command
         watched = watcher_snapshot(config) if recent is not None else {}
         config = config | {"watchedTalkers": watched, "preparedRuntime": rt.prefetch(
-            str(config["node"]), recent, frozenset({"talkers"}) if watched else frozenset())}
+            str(config["node"]), recent, frozenset({"talkers"}) if watched else frozenset(),
+            config.get("newestLinks"))}
     try:
         snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
@@ -1101,6 +1154,8 @@ def execute_once(config: dict, command: dict) -> dict:
         acknowledgment = sign_acknowledgment(
             outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
     else:
+        if action in LINK_COMMANDS:
+            link_changed(config)  # already now: the link can be up before the command is done
         outcome = execute_action(config, command)
         acknowledgment = sign_acknowledgment(
             outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
@@ -1211,7 +1266,7 @@ LINK_EVENT = "/run/asrplus/link-event"
 
 
 def link_changed(config: dict) -> None:
-    """A link command just ran: the live feed and the next status must show it, not a held one."""
+    """A link command starts or just ran: the live feed and the next status must show it, not a held one."""
     try:
         Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
         event = Path(config.get("linkEvent", LINK_EVENT))
@@ -1252,17 +1307,25 @@ def talkers_stream(config: dict, out=None) -> int:
                                     f"/run/allscan-reimagined/astapi-{config['node']}.json"))
             event = Path(config.get("linkEvent", LINK_EVENT))
 
+            follower = link_follower(config)
+
             def links() -> str:
+                burst = asrplus_fast.link_burst(event, time.time())
+                if burst and follower:
+                    follower.keep_running()
                 current = (asrplus_fast.link_signature(cache, str(config["node"]))
                            or asrplus_fast.watcher_links(path))
-                return json.dumps([current, asrplus_fast.link_burst(event, time.time())])
+                return json.dumps([current, burst, follower.signature() if burst and follower else []])
 
             def hurry() -> bool:
                 return bool(asrplus_fast.link_burst(event, time.time()))
             recent: dict = {}
 
             def status() -> dict:
-                return stamped_status(config | {"recentReads": recent} if hurry() else config)
+                if not hurry():
+                    return stamped_status(config)
+                return stamped_status(config | {"recentReads": recent}
+                                      | ({"newestLinks": follower.text} if follower else {}))
             for line in asrplus_fast.stream(
                     path, str(config["node"]),
                     links=links, hurry=hurry,

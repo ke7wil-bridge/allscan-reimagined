@@ -444,7 +444,8 @@ def status(config):
             "current_talker": {{}}, "last_talkers": []}}
 agent.stamped_status = status
 sys.exit(agent.talkers_stream({{"node": {NODE!r}, "talkerStatus": {str(talkers)!r},
-    "authoritativeTalkerCache": {str(cache)!r}, "fastStreamLock": {str(self.root / 'l.lock')!r}}}))
+    "authoritativeTalkerCache": {str(cache)!r}, "fastStreamLock": {str(self.root / 'l.lock')!r},
+    "linkEvent": {str(self.root / 'link-event')!r}}}))
 """)
 
         def set_links(nodes):

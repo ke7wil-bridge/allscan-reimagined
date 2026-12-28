@@ -10,6 +10,8 @@ only through the fixed argv tables below:
 
 - Asterisk: ``docker exec <asterisk container> /usr/sbin/asterisk -rx <cmd>``
   for an allowlisted command only.
+- Asterisk's link list right after a link command: one fixed ``/bin/sh`` loop
+  that repeats ``rpt lstats <node>`` for a few seconds (read-only).
 - ASR files: ``docker exec <web container> cat <fixed path>`` (read-only), or a
   direct read of ASR's config volume the profile records.
 - ASR helpers: ``docker exec -u www-data <web container> [sudo -n] <helper>``,
@@ -30,9 +32,10 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Callable
 
 MODE_FILE = Path("/etc/asrplus/runtime.json")
 PROFILE = Path("/etc/allscan-reimagined/container-provisioning.json")
@@ -80,6 +83,13 @@ FOLLOW_PHP = ('$l="";$e=time()+%d;while(time()<$e){$t=@file_get_contents($argv[1
               'if(@fwrite(STDOUT,strtr($t,"\r\n","  ")."\n")===false)exit;fflush(STDOUT);}'
               'usleep(100000);}' % FOLLOW_SECONDS)
 FOLLOW_FILES = frozenset({"talkers"})
+# Right after a link command: Asterisk's link list again and again from one `docker exec`, so a
+# new or dropped link is seen without starting another one. $1 is a checked node number. Each
+# answer stands between two marker lines; a failed one has no end marker. Ends by itself.
+LINKS_BEGIN, LINKS_END = "asrplus-links-begin", "asrplus-links-end"
+LINKS_ROUNDS = 40
+LINKS_SH = ('i=0; while [ $i -lt %d ]; do echo %s || exit; %s -rx "rpt lstats $1" && echo && echo %s; '
+            'i=$((i+1)); sleep 0.1 || exit; done' % (LINKS_ROUNDS, LINKS_BEGIN, ASTERISK, LINKS_END))
 # What one status needs from the containers, read side by side (see Runtime.prefetch).
 STATUS_FILES = (("astdb", False), ("public-status", False), ("connected-clients", False),
                 ("asr-api", False), ("talkers", True))
@@ -175,7 +185,13 @@ class Runtime:
                                 timeout=timeout, check=False)
         return result.returncode, result.stdout or "", result.stderr or ""
 
-    def prefetch(self, node: str, recent: dict | None = None, skip: frozenset = frozenset()) -> "Runtime":
+    def links_follow_argv(self, node: str) -> list[str]:
+        if not self.docker or not NODE_RE.fullmatch(str(node)):
+            raise RuntimeUnavailable("The link list can only be followed for a node number on a Docker node.")
+        return [self.docker_bin, "exec", self.asterisk_container, "/bin/sh", "-c", LINKS_SH, "asrplus", str(node)]
+
+    def prefetch(self, node: str, recent: dict | None = None, skip: frozenset = frozenset(),
+                 links: Callable[[], str | None] | None = None) -> "Runtime":
         """Docker: start every read one status needs at once, instead of one after another.
 
         Each is its own `docker exec`, so in a row they add up to more than a second. The
@@ -183,30 +199,39 @@ class Runtime:
 
         Right after a link command the caller passes `recent` (its own dict, kept between
         statuses). Asterisk's link list is then still read every time, but the slower files,
-        which a link command does not change, may be up to RECENT_SECONDS old, so the status
-        is as quick as that one read. Names in `skip` are not read ahead.
+        which a link command does not change, may be up to RECENT_SECONDS old and are read
+        again beside the statuses, so a status is as quick as the link list. Names in `skip`
+        are not read ahead. `links` gives the newest link list of a running follow (None: none
+        that is fresh); it is asked last, when the files are in, so the status shows the links
+        as they are when it is sent.
         """
         if not self.docker:
             return self
         command = f"rpt lstats {node}"
         with_pool = ThreadPoolExecutor(max_workers=len(STATUS_FILES) + 1)
         try:
-            held = {("asterisk", command): with_pool.submit(self.asterisk, command, 8)}
+            held = {} if links else {("asterisk", command): with_pool.submit(self.asterisk, command, 8)}
             for name, per_node in STATUS_FILES:
                 if name in skip:
                     continue
-                kept = recent.get(name) if recent is not None else None
-                failed = kept and kept[1].done() and kept[1].exception() is not None
-                if kept and not failed and time.monotonic() - kept[0] < RECENT_SECONDS:
-                    held[(name, "")] = kept[1]
-                    continue
                 read = self._directory if name == "astdb" else self.read_text
-                held[(name, str(node) if per_node else "")] = with_pool.submit(
-                    read, name, "", str(node) if per_node else "")
-                if recent is not None and not per_node:
-                    recent[name] = (time.monotonic(), held[(name, "")])
+                of_node = str(node) if per_node else ""
+                if recent is None or per_node:
+                    held[(name, of_node)] = with_pool.submit(read, name, "", of_node)
+                    continue
+                now = time.monotonic()
+                kept = [(began, answer) for began, answer in recent.get(name, ())
+                        if now - began < RECENT_SECONDS and not (answer.done() and answer.exception())]
+                if not kept or now - kept[-1][0] >= RECENT_SECONDS / 2:
+                    # Read again beside the statuses, before the old answer is too old to use.
+                    kept.append((now, with_pool.submit(read, name, "", "")))
+                recent[name] = kept[-2:]
+                ready = [answer for _began, answer in recent[name] if answer.done()]
+                held[(name, "")] = ready[-1] if ready else recent[name][0][1]
         finally:
             with_pool.shutdown(wait=False)
+        if links:
+            held[("asterisk", command)] = NewestLinks(self, command, links, list(held.values()))
         return replace(self, held=held)
 
     def _directory(self, name: str, native_path: str, node: str) -> str | None:
@@ -275,6 +300,20 @@ class Runtime:
         if reply.get("state") in UPDATE_STATE_MAP:
             reply = reply | {"state": UPDATE_STATE_MAP[reply["state"]]}
         return reply
+
+
+class NewestLinks:
+    """Stands in for the link-list read in `Runtime.prefetch`: waits for the files, then looks."""
+
+    def __init__(self, rt: Runtime, command: str, links: Callable[[], str | None], files: list):
+        self.rt, self.command, self.links, self.files = rt, command, links, files
+
+    def result(self) -> subprocess.CompletedProcess:
+        wait(self.files, timeout=TIMEOUT)
+        text = self.links()
+        if text is None:
+            return self.rt.asterisk(self.command, 8)
+        return subprocess.CompletedProcess([], 0, text, "")
 
 
 NATIVE = Runtime()
