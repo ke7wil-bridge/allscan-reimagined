@@ -52,6 +52,11 @@ node's enabled Apache HTTPS sites by itself. It still connects only to
 root-owned certificate Apache is configured to serve. Most self-signed and
 named HTTPS nodes need no setting.
 
+When no hostname is configured, the check also reads each enabled Apache HTTPS site's
+certificate: first its Subject Alternative Name, then, for older certificates with none
+(such as Debian's default self-signed one), its Common Name. It connects only to
+127.0.0.1 and still verifies the exact root-owned certificate Apache serves (#933).
+
 To override that, for HTTPS virtual hosts whose certificate identifies a DNS hostname rather
 than 127.0.0.1, an administrator may set the actual certificate hostname via
 a systemd drop-in for `allscan-reimagined-post-reboot-health.service`:
