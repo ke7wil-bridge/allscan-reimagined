@@ -1389,7 +1389,67 @@ def test_container_service_batch() -> None:
                 assert runner.call_count == 4
 
 
+def test_failed_service_read_is_not_a_fault() -> None:
+    from unittest.mock import patch
+    unit = "p25gateway-qa_p25.service"
+    refused, down = [unit + status.SERVICE_UNCHECKED], [unit + " is not active."]
+    bridge = {"id": "qa_p25", "mode": "p25", "node": "1009", "title": "P25"}
+    reads: list[list[str]] = []
+    clock = [1000.0]
+    with patch.object(status, "all_configured_standard_bridges", return_value=[bridge]), \
+         patch.object(status, "bridge_service_health", side_effect=lambda *_: ([unit], reads.pop(0))), \
+         patch.object(status.time, "monotonic", side_effect=lambda: clock[0]):
+        def sweep(issues, previous):
+            reads.append(issues)
+            return status.collect_service_health({}, previous)
+        good = sweep([], {})
+        missed = sweep(refused, good)
+        assert missed["qa_p25"]["issues"] == []
+        clock[0] += 59
+        assert sweep(refused, missed)["qa_p25"]["issues"] == []
+        # Not hidden for ever: a status that stays unreadable is reported.
+        clock[0] += 1
+        late = sweep(refused, missed)
+        assert late["qa_p25"]["issues"] == refused
+        clock[0] += 5
+        assert sweep(refused, late)["qa_p25"]["issues"] == refused
+        recovered = sweep([], late)
+        assert recovered["qa_p25"]["issues"] == [] and "unchecked_since" not in recovered["qa_p25"]
+        # A proven fault shows at once and is not cleared by a missed read.
+        broken = sweep(down, good)
+        assert broken["qa_p25"]["issues"] == down
+        assert sweep(refused, broken)["qa_p25"]["issues"] == down
+    state = status.initial_activity_state()
+    unread = status.public_entry(bridge, state, [unit], refused)
+    assert unread["health_severity"] == "warning" and unread["repair_available"] is False
+    for proven in (down, refused + down):
+        entry = status.public_entry(bridge, state, [unit], proven)
+        assert entry["health_severity"] == "offline" and entry["repair_available"] is True
+
+
+def test_host_zello_dashboard_publisher() -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        source_dir, output_dir = root / "dashboard", root / "shared"
+        source_dir.mkdir(mode=0o750); output_dir.mkdir(mode=0o755)
+        source, output = source_dir / "external-dashboard.json", output_dir / "zello-dashboard.json"
+        assert not status.publish_host_zello_dashboard(source, output) and not output.exists()
+        payload = {"schema": 1, "sampleEpoch": 1.5, "talkers": {"recent_users": []}}
+        source.write_text(json.dumps(payload)); source.chmod(0o640)
+        assert status.publish_host_zello_dashboard(source, output)
+        assert json.loads(output.read_text()) == payload and output.stat().st_mode & 0o777 == 0o644
+        # Removed or untrusted input takes the published copy away again.
+        source.chmod(0o666)
+        assert not status.publish_host_zello_dashboard(source, output) and not output.exists()
+        source.chmod(0o640)
+        assert status.publish_host_zello_dashboard(source, output)
+        source.unlink()
+        assert not status.publish_host_zello_dashboard(source, output) and not output.exists()
+
+
 def main() -> None:
+    test_failed_service_read_is_not_a_fault()
+    test_host_zello_dashboard_publisher()
     test_shared_state_machine()
     test_relay_tx_off_evidence()
     test_long_relay_requires_end_evidence()

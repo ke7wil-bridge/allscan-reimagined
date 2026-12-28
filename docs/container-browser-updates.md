@@ -92,6 +92,12 @@ For an already-running radio node, use `--preserve-bridge-runtime` to install th
 
 Before that command, update the deployment's Compose service to the `ASR_IMAGE`/`ASR_UPDATE_MODE` form above and set `ASR_UPDATE_MODE=container` in its protected host `.env`. The installer records the exact web and Asterisk container identities, persistent mount roots, and authorized web UID in `/etc/allscan-reimagined/container-provisioning.json`; installs the broker/updater and root worker unit; and restarts the broker socket. This is a host mutation and requires a fresh backup, rollback plan, and action-time approval.
 
+### Live status and the host broker
+
+The host broker accepts a few requests at a time (`MaxConnections` in the socket unit). Anything the page polls must not go through it. The `allscan-reimagined-standard-dmr-activity.service` host publisher writes bridge activity and, when Zello is installed, `zello-dashboard.json` into `/run/allscan-reimagined-bridge-control`, and the web container reads those files. The API asks the broker for the Zello snapshot only when the host has not published that file.
+
+If a bridge service status can't be read, the card keeps its last known result for 60 seconds. After that it shows a warning without a Repair button. Only a proven fault, such as a stopped service, shows OFFLINE and Repair Bridge. Recent Zello talkers stay listed when a sample is late; live state needs a sample less than 1 second old.
+
 ### Schema 2: legacy Last Talker migration (qualification candidate)
 
 Before the first upgrade that introduces durable Last Talker history, the host must already run the verified schema-2 updater. Schema-1 workers reject the schema-2 archive before downtime; a browser upgrade alone cannot install this prerequisite. Use the verified archive's administrator bootstrap path with a reviewed backup and inactive manual EchoLink authority service. The host must have an explicitly configured `ASR_NODE_NUMBER` and an unmounted `/run/allscan-reimagined` in the original web container; alternate runtime mounts require separate administrator migration.
