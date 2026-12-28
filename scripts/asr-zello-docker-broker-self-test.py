@@ -81,4 +81,5 @@ reapply = (HERE.parent / "docker/layered-reapply.sh").read_text()
 for verb in ("zello-plan", "zello-install", "zello-retire-plan", "zello-retire"):
     assert re.search(r"asr-bridge-setup-helper\.py " + verb + r"\n", reapply), verb
 assert "allscan-reimagined-zello-dashboard" in reapply
+assert "/etc/allscan-reimagined /etc/systemd/system" in (HERE / "asr-container-host-install.py").read_text(), "broker unit must be able to write the root-only /etc/allscan-reimagined journals"
 print("Zello on Docker broker allow-list, dashboard read, host files and sudoers: PASS")
