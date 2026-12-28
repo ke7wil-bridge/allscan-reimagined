@@ -238,7 +238,7 @@ def validate_control(program: str, args: list[str]) -> None:
                      and args[5] == "--reflector" and re.fullmatch(r"M17-[A-Z0-9]{3}", args[6])
                      and args[7] == "--module" and re.fullmatch(r"[A-Z]", args[8])))
     elif program == "zello-dashboard":
-        valid = args == []
+        valid = args == [] or args == ["--pending"]
     elif program == "standard-link":
         valid = args == ["--plan-json"] or (len(args) == 3 and args[0] == "--manual-link"
                   and args[1] in {"connect", "disconnect"} and bid(args[2]))

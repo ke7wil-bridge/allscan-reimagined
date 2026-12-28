@@ -20,7 +20,26 @@ NAME = "external-dashboard.json"
 MAX_BYTES = 2 * 1024 * 1024
 
 
+PENDING_FILES = ("zello-install-pending.json", "zello-retire-pending.json")
+
+
+def pending() -> int:
+    """Plain yes/no: is a Zello install or removal journal left on the host?
+
+    The journals stay root-only at the real host /etc/allscan-reimagined; only
+    their presence is reported, never their contents.
+    """
+    base = "/etc/allscan-reimagined"
+    found = any(os.path.lexists(os.path.join(base, name)) for name in PENDING_FILES)
+    sys.stdout.write("yes\n" if found else "no\n")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--pending"]:
+        return pending()
+    if sys.argv[1:]:
+        return 2
     import importlib.util
     spec = importlib.util.spec_from_file_location("asr_provisioning_backend_zello_dash", HERE / "asr-provisioning-backend.py")
     backend = importlib.util.module_from_spec(spec)
