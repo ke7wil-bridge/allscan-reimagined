@@ -1000,6 +1000,17 @@ class HostLifecycle:
             self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
         else:
             self.command("/usr/bin/docker","restart",container,timeout=120)
+            self.wait_asterisk_ready()
+
+    def wait_asterisk_ready(self, attempts=90):
+        """docker restart returns once the container starts, before Asterisk
+        answers its console; wait (bounded) for a real local-node listing."""
+        for _ in range(attempts):
+            out, rc = self.asterisk_rx("rpt localnodes")
+            if not rc and re.search(r"(?m)^\s*Node\s*\n\s*-{4,}\s*$", out):
+                return
+            self.sleep(1)
+        raise RuntimeError("Asterisk did not answer after restart")
 
     def command(self, *args, check=True, timeout=30):
         result = self.runner(list(args), capture_output=True, text=True, timeout=timeout)

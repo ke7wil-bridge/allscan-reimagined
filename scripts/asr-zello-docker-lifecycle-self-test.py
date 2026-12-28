@@ -16,7 +16,7 @@ def runner(argv, **kwargs):
     if argv[:2] == ["/usr/bin/docker", "inspect"]:
         out = state["running"]
     elif argv[:3] == ["/usr/bin/docker", "exec", "allstarlink3"]:
-        out = state["rpt"]
+        out = "Node\n----\n641890\n" if argv[-1] == "rpt localnodes" else state["rpt"]
     elif "show" in argv and "--value" in argv:
         out = "not-found" if "LoadState" in " ".join(argv) else "inactive"
     elif argv[:2] == ["/usr/bin/docker", "ps"]:
@@ -145,3 +145,40 @@ hl = iso["HostLifecycle"](994, egress=eg, container="allstarlink3"); hl.fence_re
 hl.fence()["installed"](); hl.fence()
 assert len(calls) == 1 and calls[0][2] == "allstarlink3", calls
 print("ASR Zello Docker policy dir and egress namespace: ok")
+
+# Docker restart waits (bounded) for Asterisk to answer before callers verify.
+LISTING = "Node\n----\n641890\n"
+def restart_lifecycle(fail_first, listing=LISTING):
+    state = {"n": 0, "cmds": []}
+    def runner(args, **k):
+        state["cmds"].append(args)
+        if args[:3] == ["/usr/bin/docker", "exec", "allstarlink3"]:
+            state["n"] += 1
+            if state["n"] <= fail_first:
+                return subprocess.CompletedProcess(args, 1, "", "no console")
+            return subprocess.CompletedProcess(args, 0, listing, "")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    sleeps = []
+    hl = iso["HostLifecycle"](994, runner=runner, egress={"installed": lambda: False}, container="allstarlink3",
+                              sleep=sleeps.append)
+    return hl, state, sleeps
+hl, state, sleeps = restart_lifecycle(3)
+hl.asterisk_restart()
+assert state["n"] == 4 and len(sleeps) == 3 and state["cmds"][0][:3] == ["/usr/bin/docker", "restart", "allstarlink3"]
+hl, state, sleeps = restart_lifecycle(10**6)
+try:
+    hl.asterisk_restart(); raise SystemExit("never-ready restart passed")
+except RuntimeError as exc:
+    assert "did not answer" in str(exc)
+assert state["n"] == 90   # bounded
+# A still-registered private node is NOT hidden by the wait: verification stays strict.
+hl, state, _ = restart_lifecycle(0, "Node\n----\n641890\n1013\n")
+hl.asterisk_restart(); hl.asterisk_active = lambda: True
+try:
+    hl.verify_retired_node(1013); raise SystemExit("registered node accepted")
+except RuntimeError as exc:
+    assert "still registered" in str(exc)
+hl, state, _ = restart_lifecycle(0)
+hl.asterisk_active = lambda: True
+hl.verify_retired_node(1013)
+print("ASR Zello Docker restart wait and strict retired-node check: ok")
