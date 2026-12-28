@@ -246,6 +246,51 @@ class ArgvTables(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 0.6)  # not six times 0.2 s
             self.assertEqual(len(calls), expected)
 
+    def test_right_after_a_link_command_only_asterisk_is_waited_for(self):
+        links = iter(("2000", "2000 2001"))
+
+        def runner(argv, stdin):
+            if "lstats" in argv[-1]:
+                return 0, next(links), ""
+            time.sleep(0.3)
+            return 0, "text", ""
+        runtime._ASTDB.clear()
+        self.addCleanup(runtime._ASTDB.clear)
+        rt, recent = runtime.Runtime(True, WEB, AST, runner=runner), {}
+        skip = frozenset({"talkers"})
+        first = rt.prefetch("1998", recent, skip)
+        self.assertEqual(first.read_text("asr-api", ""), "text")
+        began = time.monotonic()
+        second = rt.prefetch("1998", recent, skip)
+        self.assertEqual(second.asterisk("rpt lstats 1998").stdout, "2000 2001")  # the links are never held
+        for name in ("public-status", "connected-clients", "asr-api", "astdb"):
+            self.assertEqual(second.read_text(name, ""), "text")
+        self.assertLess(time.monotonic() - began, 0.15)
+        kept = runtime.time.monotonic() + runtime.RECENT_SECONDS + 1
+        with mock.patch.object(runtime.time, "monotonic", lambda: kept):
+            third = rt.prefetch("1998", recent, skip)
+        self.assertIsNot(third.held[("asr-api", "")], second.held[("asr-api", "")])  # read again when old
+
+    def test_a_failed_read_is_not_kept_for_the_next_status(self):
+        answers = iter((OSError("container busy"), "text"))
+
+        def read(self, name, native_path, node=""):
+            if name != "asr-api":
+                return "text"
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        runtime._ASTDB.clear()
+        self.addCleanup(runtime._ASTDB.clear)
+        rt, recent = runtime.Runtime(True, WEB, AST, runner=lambda argv, stdin: (0, "", "")), {}
+        with mock.patch.object(runtime.Runtime, "read_text", read):
+            first = rt.prefetch("1998", recent)
+            with self.assertRaises(OSError):
+                first.held[("asr-api", "")].result()
+            second = rt.prefetch("1998", recent)
+            self.assertEqual(second.held[("asr-api", "")].result(), "text")
+
     def test_a_status_whose_asterisk_read_fails_still_fails(self):
         def broken(argv, stdin):
             if "lstats" in argv[-1]:

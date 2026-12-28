@@ -85,6 +85,7 @@ STATUS_FILES = (("astdb", False), ("public-status", False), ("connected-clients"
                 ("asr-api", False), ("talkers", True))
 # The node directory is megabytes and changes about daily; a long-running reader keeps it a minute.
 ASTDB_HOLD_SECONDS = 60
+RECENT_SECONDS = 3  # see Runtime.prefetch: only while statuses follow a link command
 _ASTDB: dict[str, tuple[float, str]] = {}
 _ASTDB_LOCK = threading.Lock()
 # Files read only from their start (the version line is near the top).
@@ -174,11 +175,16 @@ class Runtime:
                                 timeout=timeout, check=False)
         return result.returncode, result.stdout or "", result.stderr or ""
 
-    def prefetch(self, node: str) -> "Runtime":
+    def prefetch(self, node: str, recent: dict | None = None, skip: frozenset = frozenset()) -> "Runtime":
         """Docker: start every read one status needs at once, instead of one after another.
 
         Each is its own `docker exec`, so in a row they add up to more than a second. The
         returned runtime hands out those answers; a failed read fails just as it would alone.
+
+        Right after a link command the caller passes `recent` (its own dict, kept between
+        statuses). Asterisk's link list is then still read every time, but the slower files,
+        which a link command does not change, may be up to RECENT_SECONDS old, so the status
+        is as quick as that one read. Names in `skip` are not read ahead.
         """
         if not self.docker:
             return self
@@ -187,9 +193,18 @@ class Runtime:
         try:
             held = {("asterisk", command): with_pool.submit(self.asterisk, command, 8)}
             for name, per_node in STATUS_FILES:
+                if name in skip:
+                    continue
+                kept = recent.get(name) if recent is not None else None
+                failed = kept and kept[1].done() and kept[1].exception() is not None
+                if kept and not failed and time.monotonic() - kept[0] < RECENT_SECONDS:
+                    held[(name, "")] = kept[1]
+                    continue
                 read = self._directory if name == "astdb" else self.read_text
                 held[(name, str(node) if per_node else "")] = with_pool.submit(
                     read, name, "", str(node) if per_node else "")
+                if recent is not None and not per_node:
+                    recent[name] = (time.monotonic(), held[(name, "")])
         finally:
             with_pool.shutdown(wait=False)
         return replace(self, held=held)

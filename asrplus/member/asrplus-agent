@@ -379,6 +379,19 @@ def read_asr_talkers(config: dict, text: str | None = None) -> dict:
     return {}
 
 
+def watcher_snapshot(config: dict) -> dict:
+    """The talker snapshot this node's own watcher just wrote, or {} when it is not current."""
+    path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if (value.get("healthy") is True and value.get("talker_authority") == "asr"
+                and -2 <= time.time() - float(value["updated_epoch"]) <= TALKER_HEARTBEAT_SECONDS + 2):
+            return value
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
 def collect(config: dict) -> dict:
     rt = runtime(config)
     if rt.docker:
@@ -420,7 +433,7 @@ def collect(config: dict) -> dict:
     except (OSError, ValueError):
         pass
     # Consume only the local ASR collector snapshot; never infer a talker.
-    talkers = read_asr_talkers(config)
+    talkers = config.get("watchedTalkers") or read_asr_talkers(config)
     current_node = str(talkers.get("current_talker", {}).get("node", ""))
     for row in rows:
         project_echo_connection(row, talkers.get("echo_connections", {}).get(row["node"]))
@@ -714,7 +727,10 @@ def stamped_status(config: dict) -> dict:
     policy = active_policy(config)
     rt = runtime(config)
     if rt.docker:
-        config = config | {"preparedRuntime": rt.prefetch(str(config["node"]))}
+        recent = config.get("recentReads")  # only while statuses follow a link command
+        watched = watcher_snapshot(config) if recent is not None else {}
+        config = config | {"watchedTalkers": watched, "preparedRuntime": rt.prefetch(
+            str(config["node"]), recent, frozenset({"talkers"}) if watched else frozenset())}
     try:
         snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
@@ -1243,10 +1259,14 @@ def talkers_stream(config: dict, out=None) -> int:
 
             def hurry() -> bool:
                 return bool(asrplus_fast.link_burst(event, time.time()))
+            recent: dict = {}
+
+            def status() -> dict:
+                return stamped_status(config | {"recentReads": recent} if hurry() else config)
             for line in asrplus_fast.stream(
                     path, str(config["node"]),
                     links=links, hurry=hurry,
-                    status=lambda: stamped_status(config)):
+                    status=status):
                 print(line, file=out, flush=True)
         except (BrokenPipeError, ValueError):
             pass
