@@ -83,3 +83,34 @@ for verb in ("zello-plan", "zello-install", "zello-retire-plan", "zello-retire")
 assert "allscan-reimagined-zello-dashboard" in reapply
 assert "/etc/allscan-reimagined /etc/systemd/system" in (HERE / "asr-container-host-install.py").read_text(), "broker unit must be able to write the root-only /etc/allscan-reimagined journals"
 print("Zello on Docker broker allow-list, dashboard read, host files and sudoers: PASS")
+
+# Pending-journal yes/no for the Settings page (journals stay host-only).
+import subprocess, sys as _sys, tempfile
+src = (HERE / "asr-container-zello-dashboard.py").read_text()
+assert '["--pending"]' in (HERE / "asr-container-host-broker.py").read_text()
+mod = load("zello_dash_pending", "asr-container-zello-dashboard.py")
+import os as _os, io, contextlib
+def ask(base_files):
+    with tempfile.TemporaryDirectory() as d:
+        for n in base_files:
+            open(_os.path.join(d, n), "w").write("{\"secret\":\"x\"}")
+        real = _os.path.join
+        mod.__dict__["os"].path.lexists  # sanity
+        orig = mod.pending.__globals__["os"].path.lexists
+        mod.pending.__globals__["os"].path.lexists = lambda p: orig(p.replace("/etc/allscan-reimagined", d))
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                assert mod.pending() == 0
+        finally:
+            mod.pending.__globals__["os"].path.lexists = orig
+        return buf.getvalue()
+assert ask([]) == "no\n"
+assert ask(["zello-retire-pending.json"]) == "yes\n" and ask(["zello-install-pending.json"]) == "yes\n"
+assert "secret" not in ask(["zello-retire-pending.json"])
+for php in sorted((HERE.parent / "compat").glob("*/asr-settings/settings-controller.php")):
+    text = php.read_text()
+    assert text.count("|| asrSettingsZelloPendingOnHost()") == 2, php
+    assert "zelloPending" in text, php
+assert '"zelloPending": 1' in (HERE / "asr-container-host-install.py").read_text()
+print("Zello Docker pending-journal flag (host answer, all compat copies): PASS")

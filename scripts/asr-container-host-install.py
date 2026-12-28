@@ -832,7 +832,7 @@ def install(profile, *, preserve_bridge_runtime: bool = False,
     # Tell the web tier what this host can do, so Zello turns itself on only
     # when this broker really supports it. Root-owned, replaced atomically.
     atomic_bytes(profile.asr_config / "host-capabilities.json",
-                 (json.dumps({"schema": 1, "zello": 1}, sort_keys=True) + "\n").encode(), 0o644)
+                 (json.dumps({"schema": 1, "zello": 1, "zelloPending": 1}, sort_keys=True) + "\n").encode(), 0o644)
     ensure_zello_account()
     m17_command = [str(DEST / "asr-m17-hosts-update.py")]
     if (m17_catalog_file is None) != (m17_catalog_sha256 is None):

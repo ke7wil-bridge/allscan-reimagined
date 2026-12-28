@@ -1291,7 +1291,7 @@ function asrSettingsWriteConfig(&$config, &$error) {
 		return false;
 	}
 	try {
-		if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json')) {
+		if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json') || asrSettingsZelloPendingOnHost()) {
 			$error = 'Isolated Zello retirement is incomplete. Administrator recovery is required before saving Settings.';
 			return false;
 		}
@@ -1912,7 +1912,7 @@ function asrSettingsApplyBackupDisplay($plan, $confirmation, &$error, $settingsF
     }
     $temporary = '';
     try {
-        if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json')) {
+        if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json') || asrSettingsZelloPendingOnHost()) {
             $error = 'Bridge lifecycle recovery is pending. Restore is disabled.';
             return false;
         }
@@ -3454,6 +3454,22 @@ function asrSettingsZelloUnavailable() {
 		|| ($info['mode'] & 0022) !== 0 || (int)$info['size'] > 4096) return true;
 	$data = json_decode((string)@file_get_contents($path), true);
 	return !(is_array($data) && (int)($data['zello'] ?? 0) >= 1);
+}
+
+// Docker nodes: the install and removal journals stay root-only on the host, out
+// of the web container's sight. The host broker answers a plain yes/no (never the
+// journal's contents). Fails closed: an unreadable answer counts as unfinished.
+function asrSettingsZelloPendingOnHost() {
+	if(@filetype('/run/allscan-reimagined-host/bridge-setup.sock') !== 'socket') return false;
+	$helper = '/usr/local/sbin/allscan-reimagined-zello-dashboard';
+	if(!is_executable($helper) || asrSettingsZelloUnavailable()) return false;
+	$caps = json_decode((string)@file_get_contents('/etc/allscan-reimagined/host-capabilities.json'), true);
+	if(!is_array($caps) || (int)($caps['zelloPending'] ?? 0) < 1) return false; // older host: cannot ask
+	$output = [];
+	$code = 1;
+	@exec('sudo -n ' . escapeshellarg($helper) . ' --pending 2>/dev/null', $output, $code);
+	if($code !== 0) return true;
+	return trim(implode("\n", $output)) !== 'no';
 }
 
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
