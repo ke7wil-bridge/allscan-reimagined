@@ -122,3 +122,26 @@ assert seen == [["/usr/bin/docker", "exec", "allstarlink3", "find", "/usr/lib", 
 assert planner["chan_usrp_present"](Path("/"), runner=lambda a, **k: subprocess.CompletedProcess(a, 0, "", "")) is False
 assert planner["stock_web_dir"](Path("/")) == "/var/www/html/allscan"   # Docker: not required on the host
 print("ASR Zello Docker planner checks (chan_usrp in container, stock web dir): ok")
+
+# Docker policy directory comes from the web container's own state mount.
+base = {"schema": 1, "trustedImage": "sha256:"+"a"*64, "runtimeImage": "sha256:"+"b"*64,
+        "uid": 994, "gid": 970, "asteriskContainer": "allstarlink3"}
+pdir = "/var/lib/docker/volumes/x_state/_data/admin"
+_, _, mounts = mgr["plan"]({**base, "policyDir": pdir})
+assert (Path(pdir), "/policy", True) in mounts["trusted"]
+for bad in ("relative/p", "/var/../etc", "/a"):
+    try:
+        mgr["validate"]({**base, "policyDir": bad}); raise SystemExit("bad policyDir accepted")
+    except ValueError:
+        pass
+try:
+    mgr["validate"]({k: v for k, v in {**base, "policyDir": pdir}.items() if k != "asteriskContainer"}); raise SystemExit("policyDir without container accepted")
+except ValueError:
+    pass
+# Egress calls on Docker are scoped to the Asterisk container namespace.
+calls = []
+eg = {"use_container_namespace": lambda p: calls.append(p), "installed": lambda: False, "remove_owned": lambda u: None}
+hl = iso["HostLifecycle"](994, egress=eg, container="allstarlink3"); hl.fence_ready = False
+hl.fence()["installed"](); hl.fence()
+assert len(calls) == 1 and calls[0][2] == "allstarlink3", calls
+print("ASR Zello Docker policy dir and egress namespace: ok")

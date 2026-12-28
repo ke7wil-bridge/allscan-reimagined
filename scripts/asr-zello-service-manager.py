@@ -58,8 +58,10 @@ def read_config(path):
 
 def validate(data):
     if (not isinstance(data, dict)
-            or set(data) not in ({"schema", "trustedImage", "runtimeImage", "uid", "gid"},
-                                 {"schema", "trustedImage", "runtimeImage", "uid", "gid", "asteriskContainer"})
+            or not {"schema", "trustedImage", "runtimeImage", "uid", "gid"} <= set(data)
+            or not set(data) <= {"schema", "trustedImage", "runtimeImage", "uid", "gid",
+                                 "asteriskContainer", "policyDir"}
+            or ("policyDir" in data and "asteriskContainer" not in data)
             or type(data["schema"]) is not int or data["schema"] != 1
             or any(not isinstance(data[k], str) or not m["IMAGE"].fullmatch(data[k])
                    for k in ("trustedImage", "runtimeImage"))
@@ -72,6 +74,11 @@ def validate(data):
             not isinstance(data["asteriskContainer"], str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", data["asteriskContainer"])):
         raise ValueError("invalid Asterisk container identity")
+    if "policyDir" in data and (
+            not isinstance(data["policyDir"], str)
+            or not re.fullmatch(r"/[A-Za-z0-9_./-]{1,200}", data["policyDir"])
+            or ".." in Path(data["policyDir"]).parts or len(Path(data["policyDir"]).parts) < 3):
+        raise ValueError("invalid policy directory")
     return data
 
 
@@ -83,9 +90,12 @@ def container_prefix(name):
     return [NETNS, "--container", name, "--proc-root", "/proc", "--"]
 
 
-def plan(data, *, base=BASE, state=STATE, policy=POLICY, lib=LIB):
+def plan(data, *, base=BASE, state=STATE, policy=None, lib=LIB):
     """Pure fixed-mount plan: never forward arbitrary config paths or commands."""
     data = validate(data)
+    # Docker nodes: the web container's own admin directory (the page writes
+    # global bans and Zello kicks there), recorded at install time.
+    policy = Path(data["policyDir"]) if policy is None and "policyDir" in data else (policy or POLICY)
     images = {"trusted": data["trustedImage"], "runtime": data["runtimeImage"]}
     commands = {"trusted": ["/usr/bin/python3", "/asr/asr-zello-service-peer.py", "trusted"],
                 "runtime": ["/opt/asl-zello-bridge/venv/bin/python",
@@ -110,7 +120,8 @@ def preflight(data):
         raise ValueError("dedicated non-login service account required")
     # Parent directories must be owned by root and not writable by service
     # or web reader. Root-owned credential/config files can be group-read.
-    for path in (BASE, STATE, POLICY, LIB, BASE/"settings", BASE/"credentials"):
+    policy = Path(data["policyDir"]) if "policyDir" in data else POLICY
+    for path in (BASE, STATE, policy, LIB, BASE/"settings", BASE/"credentials"):
         checked(path, 0, directory=True, forbidden=0o022)
     checked(STATE/"generations", 0, directory=True, forbidden=0o077)
     checked(STATE/"history", uid, directory=True, forbidden=0o077)
@@ -131,7 +142,7 @@ def preflight(data):
                  "asr-zello-namespace-transport.py", "asr-zello-usrp-adapter.py",
                  "asr-zello-runtime-supervisor.py"):
         checked(LIB/name, 0, directory=False, forbidden=0o022)
-    checked(POLICY/"global-bans.list", 0, directory=False, forbidden=0o022)
+    checked(policy/"global-bans.list", 0, directory=False, forbidden=0o022)
 
 
 async def container_identity(container):
