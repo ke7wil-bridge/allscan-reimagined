@@ -23,6 +23,7 @@ import fcntl
 import io
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 import re
 import signal
@@ -129,20 +130,30 @@ def run_ssh(config: dict, command: str, stdin: str = "") -> subprocess.Completed
     ], input=stdin, capture_output=True, text=True, timeout=12, check=False)
 
 
-def labels(path: str) -> dict[str, str]:
+class Directory:
+    """Node names from ASR's node directory, looked up one at a time.
+
+    It lists every node there is. Taking all of it apart for the few that are linked was
+    nearly all the work of a status.
+    """
+
+    def __init__(self, text: str):
+        self.text = "\n" + text
+
+    def get(self, node: str, default: str) -> str:
+        start = self.text.rfind(f"\n{node}|") + 1
+        if not start or not node.isdigit():
+            return default
+        end = self.text.find("\n", start)
+        parts = self.text[start:end if end >= 0 else None].rstrip("\r").split("|")
+        return " ".join(value for value in parts[1:4] if value).strip()[:140] if len(parts) >= 4 else default
+
+
+def labels(path: str) -> Directory:
     try:
-        return labels_text(Path(path).read_text(encoding="utf-8", errors="replace"))
+        return Directory(Path(path).read_text(encoding="utf-8", errors="replace"))
     except OSError:
-        return {}
-
-
-def labels_text(text: str) -> dict[str, str]:
-    result = {}
-    for line in text.splitlines():
-        parts = line.split("|")
-        if len(parts) >= 4 and parts[0].isdigit():
-            result[parts[0]] = " ".join(value for value in parts[1:4] if value).strip()[:140]
-    return result
+        return Directory("")
 
 
 def atomic_json(path: Path, payload: dict, mode: int = 0o640) -> None:
@@ -234,58 +245,6 @@ class CacheFollower:
     def wait(self, seconds: float) -> None:
         self.fresh.wait(seconds)
         self.fresh.clear()
-
-
-class LinkFollower:
-    """Docker only: Asterisk's link list, several times a second, while a link command settles."""
-
-    FRESH_SECONDS = 0.6
-
-    def __init__(self, argv: list[str]):
-        self.argv = argv
-        self.latest: tuple[float, str] | None = None
-        self.thread: threading.Thread | None = None
-        self.not_before = 0.0
-
-    def keep_running(self) -> None:
-        if (self.thread is None or not self.thread.is_alive()) and time.monotonic() >= self.not_before:
-            self.not_before = time.monotonic() + 1  # one that cannot start is not hammered
-            self.thread = threading.Thread(target=self.run, name="asrplus-link-follower", daemon=True)
-            self.thread.start()
-
-    def run(self) -> None:
-        try:
-            with subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, text=True, errors="replace") as process:
-                rows: list[str] | None = None
-                for line in process.stdout:
-                    word = line.strip()
-                    if word == asrplus_runtime.LINKS_BEGIN:
-                        rows = []
-                    elif word == asrplus_runtime.LINKS_END and rows is not None:
-                        self.latest, rows = (time.monotonic(), "".join(rows)), None
-                    elif rows is not None:
-                        rows.append(line)
-        except OSError:
-            pass
-
-    def text(self) -> str | None:
-        """The newest complete answer, or None when there is none from the last moment."""
-        held = self.latest
-        return held[1] if held and time.monotonic() - held[0] <= self.FRESH_SECONDS else None
-
-    def signature(self) -> list:
-        """Who is linked and how, without the clocks; changes the moment a link does."""
-        rows = [line.split() for line in (self.text() or "").splitlines()]
-        return sorted([row[0], row[-3], row[-1]] for row in rows if len(row) in {5, 6})
-
-
-def link_follower(config: dict) -> LinkFollower | None:
-    try:
-        rt = runtime(config)
-        return LinkFollower(rt.links_follow_argv(str(config["node"]))) if rt.docker else None
-    except asrplus_runtime.RuntimeUnavailable:
-        return None  # the talkers still flow; each status says what is wrong
 
 
 def modified(path: Path) -> int:
@@ -431,24 +390,11 @@ def read_asr_talkers(config: dict, text: str | None = None) -> dict:
     return {}
 
 
-def watcher_snapshot(config: dict) -> dict:
-    """The talker snapshot this node's own watcher just wrote, or {} when it is not current."""
-    path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        if (value.get("healthy") is True and value.get("talker_authority") == "asr"
-                and -2 <= time.time() - float(value["updated_epoch"]) <= TALKER_HEARTBEAT_SECONDS + 2):
-            return value
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return {}
-
-
 def collect(config: dict) -> dict:
     rt = runtime(config)
     if rt.docker:
         result = rt.asterisk(f"rpt lstats {config['node']}", timeout=8)
-        names = labels_text(rt.read_text("astdb", "") or "")
+        names = Directory(rt.read_text("astdb", "") or "")
     else:
         result = subprocess.run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {config['node']}"], capture_output=True, text=True, timeout=8, check=False)
     if result.returncode != 0:
@@ -485,7 +431,7 @@ def collect(config: dict) -> dict:
     except (OSError, ValueError):
         pass
     # Consume only the local ASR collector snapshot; never infer a talker.
-    talkers = config.get("watchedTalkers") or read_asr_talkers(config)
+    talkers = read_asr_talkers(config)
     current_node = str(talkers.get("current_talker", {}).get("node", ""))
     for row in rows:
         project_echo_connection(row, talkers.get("echo_connections", {}).get(row["node"]))
@@ -778,12 +724,8 @@ def stamped_status(config: dict) -> dict:
     extra = status_extra(config) if status_extra else {}
     policy = active_policy(config)
     rt = runtime(config)
-    if rt.docker:
-        recent = config.get("recentReads")  # only while statuses follow a link command
-        watched = watcher_snapshot(config) if recent is not None else {}
-        config = config | {"watchedTalkers": watched, "preparedRuntime": rt.prefetch(
-            str(config["node"]), recent, frozenset({"talkers"}) if watched else frozenset(),
-            config.get("newestLinks"))}
+    if rt.docker and not rt.reader:
+        config = config | {"preparedRuntime": rt.prefetch(str(config["node"]))}
     try:
         snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
@@ -1279,6 +1221,18 @@ def link_changed(config: dict) -> None:
 ENDPOINT_VERBS = ("status", "command", "policy", "enroll")
 
 
+def container_reader(config: dict) -> asrplus_runtime.ContainerReader | None:
+    try:
+        rt = runtime(config)
+        if not rt.docker:
+            return None
+        reader = asrplus_runtime.ContainerReader(rt, str(config["node"]))
+        reader.open()
+        return reader
+    except asrplus_runtime.RuntimeUnavailable:
+        return None  # the talkers still flow; each status says what is wrong
+
+
 def talkers_stream(config: dict, out=None) -> int:
     """Live talker feed for the master (read-only): one JSON line per change, plus a heartbeat.
 
@@ -1302,37 +1256,39 @@ def talkers_stream(config: dict, out=None) -> int:
             print(json.dumps({"ok": False, "message": "a live feed is already open"}), file=out, flush=True)
             return 1
         path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
+        reader = container_reader(config)
+        if reader:
+            config = config | {"preparedRuntime": replace(reader.rt, reader=reader)}
         try:
             cache = Path(config.get("authoritativeTalkerCache",
                                     f"/run/allscan-reimagined/astapi-{config['node']}.json"))
             event = Path(config.get("linkEvent", LINK_EVENT))
 
-            follower = link_follower(config)
-
             def links() -> str:
-                burst = asrplus_fast.link_burst(event, time.time())
-                if burst and follower:
-                    follower.keep_running()
                 current = (asrplus_fast.link_signature(cache, str(config["node"]))
                            or asrplus_fast.watcher_links(path))
-                return json.dumps([current, burst, follower.signature() if burst and follower else []])
+                if not reader:
+                    return json.dumps([current, asrplus_fast.link_burst(event, time.time())])
+                # Docker: Asterisk is asked all the time while a link command settles, and a status
+                # goes out when its answer changes, not five times a second. That much work would
+                # slow the command itself down on a small node.
+                burst = asrplus_fast.link_burst(event, time.time(), 1.0)
+                if burst:
+                    reader.follow()
+                return json.dumps([current, burst, reader.signature()])
 
             def hurry() -> bool:
                 return bool(asrplus_fast.link_burst(event, time.time()))
-            recent: dict = {}
-
-            def status() -> dict:
-                if not hurry():
-                    return stamped_status(config)
-                return stamped_status(config | {"recentReads": recent}
-                                      | ({"newestLinks": follower.text} if follower else {}))
             for line in asrplus_fast.stream(
                     path, str(config["node"]),
                     links=links, hurry=hurry,
-                    status=status):
+                    status=lambda: stamped_status(config)):
                 print(line, file=out, flush=True)
         except (BrokenPipeError, ValueError):
             pass
+        finally:
+            if reader:
+                reader.close()
     return 0
 
 

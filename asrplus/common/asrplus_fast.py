@@ -146,8 +146,8 @@ def watcher_links(path: Path) -> str:
     return value if isinstance(value, str) else ""
 
 
-def link_burst(event: Path, now: float) -> str:
-    """Changes five times a second for a few seconds after a link command ran, then goes quiet.
+def link_burst(event: Path, now: float, step: float = LINK_BURST_STEP) -> str:
+    """Changes every `step` seconds for a few seconds after a link command, then goes quiet.
 
     ASR's cache can lag behind Asterisk, and a new link takes a moment to come up. Each change
     makes the feed send one fresh full status, read from Asterisk itself.
@@ -157,7 +157,7 @@ def link_burst(event: Path, now: float) -> str:
     except OSError:
         return ""
     age = now - changed
-    return f"{changed}:{int(age / LINK_BURST_STEP)}" if 0 <= age < LINK_BURST_SECONDS else ""
+    return f"{changed}:{int(age / step)}" if 0 <= age < LINK_BURST_SECONDS else ""
 
 
 def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,

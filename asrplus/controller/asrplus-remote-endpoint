@@ -783,21 +783,43 @@ FAST_STALL_SECONDS = 4.0
 FAST_RETRY_MIN, FAST_RETRY_MAX = 2.0, 60.0
 
 
+def feed_lines(source: int, stall: float, limit: int):
+    """Each line of the feed the moment it is there; ends when it drops, stalls or is oversized.
+
+    Two lines often arrive together. Waiting on the pipe while a complete line is already in
+    hand would keep that line, and every later one, until the next one arrives.
+    """
+    held = bytearray()
+    while True:
+        end = held.find(b"\n")
+        if end >= 0:
+            line = bytes(held[:end + 1])
+            del held[:end + 1]
+            if len(line) > limit:
+                return
+            yield line.decode("utf-8", "replace")
+            continue
+        if len(held) > limit or not select.select([source], [], [], stall)[0]:
+            return
+        chunk = os.read(source, 65536)
+        if not chunk:
+            return
+        held += chunk
+
+
 def fast_stream_once(definition, stop: threading.Event) -> None:
     """One live talker connection to a member, until it drops, stalls or is switched off."""
     hub = definition.id
     destination = asrplus_fast.FAST_ROOT / f"{hub}.json"
     process = subprocess.Popen(member_ssh_argv(definition), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                               stderr=subprocess.DEVNULL, bufsize=0)
     previous_ms = 0
     try:
-        process.stdin.write("talkers-stream\n")
-        process.stdin.flush()  # stdin stays open: closing it ends the stream
-        while not stop.is_set() and asrplus_fast.is_on():
-            ready = select.select([process.stdout], [], [], FAST_STALL_SECONDS)[0]
-            line = process.stdout.readline(asrplus_fast.MAX_STATUS_BYTES + 1) if ready else ""
-            if not line or len(line) > asrplus_fast.MAX_STATUS_BYTES or not line.endswith("\n"):
-                return  # dropped, stalled or oversized; the caller reconnects
+        process.stdin.write(b"talkers-stream\n")  # stdin stays open: closing it ends the stream
+        # When the lines end (dropped, stalled or oversized) the caller reconnects.
+        for line in feed_lines(process.stdout.fileno(), FAST_STALL_SECONDS, asrplus_fast.MAX_STATUS_BYTES):
+            if stop.is_set() or not asrplus_fast.is_on():
+                return
             now_ms = time.time_ns() // 1_000_000
             try:
                 parsed = json.loads(line)
@@ -815,6 +837,8 @@ def fast_stream_once(definition, stop: threading.Event) -> None:
     finally:
         process.kill()
         process.wait()
+        process.stdin.close()
+        process.stdout.close()
 
 
 def fast_loop(definition, stop: threading.Event) -> None:
