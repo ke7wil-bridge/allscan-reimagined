@@ -13,7 +13,7 @@ www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-schedules --web
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-alerts --web
 # The dashboard's Logo & name page (the request is read as JSON on stdin).
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-branding --web
-# The dashboard live talker updates switch (the request is read as JSON on stdin).
+# The dashboard live updates switch (the request is read as JSON on stdin).
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-fast --web
 # The dashboard's DTMF buttons page (the request is read as JSON on stdin).
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-dtmf --web

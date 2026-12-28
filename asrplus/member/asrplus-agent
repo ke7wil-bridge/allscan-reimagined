@@ -73,6 +73,9 @@ _SITE: dict[str, object] = {}
 
 def runtime(config: dict) -> asrplus_runtime.Runtime:
     """Native, or Docker when installed with --docker (fails closed if unsafe)."""
+    prepared = config.get("preparedRuntime")
+    if isinstance(prepared, asrplus_runtime.Runtime):
+        return prepared  # one status, with its container reads already under way
     return asrplus_runtime.for_config(config)
 
 
@@ -191,6 +194,62 @@ class EventPublisher:
                 print(f"event publication failed: {str(error)[:160]}", file=sys.stderr, flush=True)
 
 
+class CacheFollower:
+    """Docker only: ASR's talker cache, as the web container writes it.
+
+    One `docker exec` stays open for a minute at a time. `text()` gives None when it has
+    nothing recent, and the caller then reads the file the plain way.
+    """
+
+    def __init__(self, argv: list[str]):
+        self.argv = argv
+        self.latest: tuple[float, str] | None = None
+        self.fresh = threading.Event()
+        threading.Thread(target=self.run, name="asrplus-cache-follower", daemon=True).start()
+
+    def run(self) -> None:
+        while True:
+            began = time.monotonic()
+            try:
+                with subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True, errors="replace") as process:
+                    try:
+                        while True:
+                            line = process.stdout.readline(asrplus_runtime.READ_LIMIT)
+                            if not line.endswith("\n"):
+                                break
+                            self.latest = (time.monotonic(), line)
+                            self.fresh.set()
+                    finally:
+                        process.kill()
+            except OSError:
+                pass
+            # A container that is down or has no PHP: try again, but gently.
+            time.sleep(0 if time.monotonic() - began > 30 else 10)
+
+    def text(self) -> str | None:
+        held = self.latest
+        return held[1] if held and time.monotonic() - held[0] <= 3 else None
+
+    def wait(self, seconds: float) -> None:
+        self.fresh.wait(seconds)
+        self.fresh.clear()
+
+
+def modified(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def wait_for_change(path: Path, seen: int, seconds: float) -> None:
+    """Return as soon as ASR replaces its cache (a cheap look, no read), or after `seconds`."""
+    deadline = time.monotonic() + seconds
+    while modified(path) == seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
 def watch_talkers(config: dict) -> int:
     """Relay authoritative ASR snapshots; never interpret AMI talker events."""
     publisher = EventPublisher(config)
@@ -201,26 +260,36 @@ def watch_talkers(config: dict) -> int:
         raise ValueError("talkerHeartbeatSeconds must be 1..60")
     status_path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
     event_path = Path(config.get("talkerEvent", "/run/asrplus/talker-event"))
-    # On Docker each read is a `docker exec`; poll less often.
-    pause = 2.0 if runtime(config).docker else 0.5
+    rt = runtime(config)
+    follower = CacheFollower(rt.web_follow_argv("talkers", str(config["node"]))) if rt.docker else None
+    previous_links = None
+    cache_path = Path(config.get("authoritativeTalkerCache",
+                                 f"/run/allscan-reimagined/astapi-{config['node']}.json"))
     while True:
-        snapshot = read_asr_talkers(config)
+        seen = modified(cache_path)
+        text = follower.text() if follower else None
+        snapshot = read_asr_talkers(config, text)
         signature = json.dumps([bool(snapshot), snapshot.get("current_talker", {}), snapshot.get("last_talkers", []),
                                 {node: {k:v for k,v in row.items() if k != "elapsed"} for node,row in snapshot.get("echo_connections", {}).items()}], sort_keys=True)
         changed = signature != previous
+        links = snapshot.get("links", "")
         now = time.time()
-        if changed or now - last_write >= heartbeat:
+        if changed or links != previous_links or now - last_write >= heartbeat:
             atomic_json(status_path, snapshot | {
                 "healthy": bool(snapshot), "updated_epoch": int(now),
                 "talker_authority": "asr" if snapshot else "unavailable",
             })
-            last_write = now
+            last_write, previous_links = now, links
         if changed:
             previous = signature
             event_path.parent.mkdir(parents=True, exist_ok=True)
             event_path.touch()
             publisher.trigger()
-        time.sleep(pause)
+        if follower:
+            # Without the follower each read is a new `docker exec`; do that less often.
+            follower.wait(0.5 if text is not None else 2.0)
+        else:
+            wait_for_change(cache_path, seen, 0.5)
 
 
 def echo_connections(local: dict, timing: dict) -> dict:
@@ -277,12 +346,15 @@ def project_echo_connection(row, native):
                identity_provenance="asr_echolink_session" if valid else "echolink_transport")
 
 
-def read_asr_talkers(config: dict) -> dict:
+def read_asr_talkers(config: dict, text: str | None = None) -> dict:
+    """ASR's own talker snapshot; `text` is the cache when the caller already has it."""
     try:
         path = Path(config.get("authoritativeTalkerCache",
             f"/run/allscan-reimagined/astapi-{config['node']}.json"))
         rt = runtime(config)
-        if rt.docker:
+        if text is not None:
+            cache = json.loads(text)
+        elif rt.docker:
             cache = json.loads(rt.read_text("talkers", path, str(config["node"])) or "")
         else:
             cache = json.loads(path.read_text(encoding="utf-8"))
@@ -300,6 +372,7 @@ def read_asr_talkers(config: dict) -> dict:
                 return {"talker_source_epoch": float(cache["updated"]),
                         "current_talker": local.get("current_talker") or {},
                         "last_talkers": local.get("last_talkers") or [],
+                        "links": asrplus_fast.links_of(local),
                         "echo_connections": echo_connections(local, cache.get("nodeTime", {}).get(str(config["node"]), {}))} | telemetry
     except (OSError, ValueError, TypeError, AttributeError, asrplus_runtime.RuntimeUnavailable):
         pass
@@ -639,6 +712,9 @@ def stamped_status(config: dict) -> dict:
     status_extra = site(config, "status_extra")
     extra = status_extra(config) if status_extra else {}
     policy = active_policy(config)
+    rt = runtime(config)
+    if rt.docker:
+        config = config | {"preparedRuntime": rt.prefetch(str(config["node"]))}
     try:
         snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
@@ -1114,13 +1190,29 @@ def cached_status(config: dict) -> dict:
     return status
 
 
+LINK_COMMANDS = frozenset({"connect", "disconnect", "drop-client", "bridge-control"})
+LINK_EVENT = "/run/asrplus/link-event"
+
+
+def link_changed(config: dict) -> None:
+    """A link command just ran: the live feed and the next status must show it, not a held one."""
+    try:
+        Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
+        event = Path(config.get("linkEvent", LINK_EVENT))
+        event.parent.mkdir(parents=True, exist_ok=True)
+        event.touch()
+    except OSError:
+        pass  # the command itself ran; the ordinary status still follows
+
+
 ENDPOINT_VERBS = ("status", "command", "policy", "enroll")
 
 
 def talkers_stream(config: dict, out=None) -> int:
     """Live talker feed for the master (read-only): one JSON line per change, plus a heartbeat.
 
-    Only the talker list the watcher already keeps in /run/asrplus/talkers.json is sent. One feed
+    The talker list the watcher keeps in /run/asrplus/talkers.json is sent, plus a full status
+    when the links or the talker change or a link command has just run. One feed
     at a time per node; it ends after ten minutes (the master reconnects) or when the master
     goes away.
     """
@@ -1142,9 +1234,18 @@ def talkers_stream(config: dict, out=None) -> int:
         try:
             cache = Path(config.get("authoritativeTalkerCache",
                                     f"/run/allscan-reimagined/astapi-{config['node']}.json"))
+            event = Path(config.get("linkEvent", LINK_EVENT))
+
+            def links() -> str:
+                current = (asrplus_fast.link_signature(cache, str(config["node"]))
+                           or asrplus_fast.watcher_links(path))
+                return json.dumps([current, asrplus_fast.link_burst(event, time.time())])
+
+            def hurry() -> bool:
+                return bool(asrplus_fast.link_burst(event, time.time()))
             for line in asrplus_fast.stream(
                     path, str(config["node"]),
-                    links=lambda: asrplus_fast.link_signature(cache, str(config["node"])),
+                    links=links, hurry=hurry,
                     status=lambda: stamped_status(config)):
                 print(line, file=out, flush=True)
         except (BrokenPipeError, ValueError):
@@ -1228,9 +1329,12 @@ def endpoint(config: dict, stdin=None) -> dict:
     integrity = load_agent_config(config)
     if verb == "command":
         try:
-            return {"ok": True, "ack": execute_once(config, payload)}
+            acknowledgment = execute_once(config, payload)
         except CommandBusy:
             return {"ok": False, "busy": True, "message": "command is still executing"}
+        if payload.get("action") in LINK_COMMANDS:
+            link_changed(config)
+        return {"ok": True, "ack": acknowledgment}
     # Serialize signed policy acceptance with its one-shot Favorites CAS.
     lock = policy_paths(config)["policy_path"].with_suffix(".apply.lock")
     lock.parent.mkdir(parents=True, exist_ok=True)

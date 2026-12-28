@@ -116,8 +116,8 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   channels when one changes, is removed, or changes owner or permissions. A file
   is approved as it is when added; "Accept current files" approves the present
   state. It never changes or restores a file.
-- Live talker updates (`common/asrplus_fast.py`, `setup/asrplus-fast`, the Updates
-  page's Live talker updates section): optional, off by default, master only,
+- Live updates (`common/asrplus_fast.py`, `setup/asrplus-fast`, the Updates
+  page's Live updates section): on by default, master only,
   read-only. While on, the puller keeps one extra SSH request open to each member
   (same pinned key, same forced command, `talkers-stream`). The member sends its
   talker list from its own watcher file the moment it changes, plus a one-second
@@ -126,10 +126,15 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   request, stamps arrival time itself, and writes `/var/lib/asrplus/fast-talkers/
   <node>.json`, which the dashboard collector already prefers when fresh. Only the
   talker list and, when the set of linked stations or the current talker changes
-  (at most twice a second), one full status that the master checks and stores like
+  (at most twice a second), and up to five times a second for five seconds after a connect or
+  disconnect command ran, one full status that the master checks and stores like
   a status request, so the connected-stations table follows too. Commands and
-  settings keep using signed requests. Limits: one feed per member, a full status at
-  most once a second (built beside the feed, so a slow Asterisk never stalls it),
+  settings keep using signed requests. Commands do not wait for a status request: the
+  puller sends each one the moment it is queued, on its own thread per member. On a
+  Docker member the watcher follows ASR's talker file through one long `docker exec`
+  instead of a new one every two seconds, and one status starts all its container reads
+  at once. Limits: one feed per member, a full status at
+  most twice a second (built beside the feed, so a slow Asterisk never stalls it),
   frames capped (256 KB talkers, 1 MB status), a stalled feed is dropped after 4 s and
   retried with a growing wait (2 s up to 60 s), and the member ends a feed after ten
   minutes or if its write is stuck. A member can refuse feeds by creating

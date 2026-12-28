@@ -15,7 +15,7 @@ Asterisk container when it is turned on and one when it is turned off (about
 a minute each; calls on that node drop; the master's "Restart now" button asks
 first), and a Compose-managed container whose ASL3 release ASRPlus ships a
 module for. Not yet on Docker: being a master, the ASRPlus page, EchoLink
-logging, backups, bridge controls and the live talker feed. A plain install on a Docker
+logging, backups, bridge controls and the live feed. A plain install on a Docker
 node still refuses and changes nothing.
 
 These baselines come from read-only measurements of a five-node master, an
@@ -46,8 +46,8 @@ least 2 GB is the practical low end for a small master.
 
 1. Asterisk and local digital bridges are normally the largest load. DMR,
    YSF, P25, NXDN and vocoder emulation can cost more CPU than ASRPlus itself.
-2. Live talker updates add one persistent feed per member. Turn this optional
-   feature off first on a small master; ordinary status polling continues.
+2. Live updates (on by default) add one persistent feed per member. They can be
+   turned off on a small master; ordinary status polling continues, a few seconds late.
 3. Each open dashboard adds Apache/PHP polling work. Close unattended browser
    sessions on a constrained master.
 4. Reports and automatic backups add short CPU, compression, and disk-write

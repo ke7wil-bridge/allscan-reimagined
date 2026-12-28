@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-// Live talker updates: ASR administrators only, same-site requests only.
+// Live updates: ASR administrators only, same-site requests only.
 // Every request goes to one fixed root helper through one exact sudo rule;
 // the helper decides and checks everything again.
 require dirname(__DIR__) . '/asrplus-common.php';
@@ -22,7 +22,7 @@ if (!in_array($method, ['GET', 'POST'], true)) {
     fast_json(['ok' => false, 'error' => 'Method not allowed.'], 405);
 }
 if (!asrplus_signed_in()) fast_json(['ok' => false, 'signIn' => true, 'error' => 'Sign in to ASR with an administrator account.'], 403);
-if (!asrplus_allowed()) fast_json(['ok' => false, 'error' => 'Live talker updates need an ASR administrator account.'], 403);
+if (!asrplus_allowed()) fast_json(['ok' => false, 'error' => 'Live updates need an ASR administrator account.'], 403);
 $network = asrplus_network();
 if ($network['state'] !== 'ok') fast_json(['ok' => false, 'error' => asrplus_setup_message($network['state'])]);
 
@@ -47,15 +47,15 @@ if ($method === 'POST') {
 }
 
 $helper = asrplus_path('ASRPLUS_FAST_HELPER', '/usr/local/sbin/asrplus-fast');
-if (!is_file($helper)) fast_json(['ok' => false, 'error' => 'Live talker updates are not installed on this node. Reinstall the ASRPlus package.'], 503);
+if (!is_file($helper)) fast_json(['ok' => false, 'error' => 'Live updates are not installed on this node. Reinstall the ASRPlus package.'], 503);
 $command = asrplus_path('ASRPLUS_CONTROL_NO_SUDO', '') === '1' ? [$helper, '--web'] : ['sudo', '-n', $helper, '--web'];
 $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-if (!is_resource($process)) fast_json(['ok' => false, 'error' => 'The live talker helper could not be started.'], 503);
+if (!is_resource($process)) fast_json(['ok' => false, 'error' => 'The live updates helper could not be started.'], 503);
 fwrite($pipes[0], (string) json_encode($request, JSON_UNESCAPED_SLASHES));
 fclose($pipes[0]);
 $stdout = stream_get_contents($pipes[1]); fclose($pipes[1]);
 stream_get_contents($pipes[2]); fclose($pipes[2]);
 proc_close($process);
 $result = json_decode((string) $stdout, true);
-if (!is_array($result)) fast_json(['ok' => false, 'error' => 'The live talker helper gave no answer.'], 502);
+if (!is_array($result)) fast_json(['ok' => false, 'error' => 'The live updates helper gave no answer.'], 502);
 fast_json($result, !empty($result['ok']) ? 200 : 409);
