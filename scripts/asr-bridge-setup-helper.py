@@ -708,12 +708,20 @@ def zello_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
                      "privateKey": payload.get("privateKey", "")},
                     expected, planner, installer, report=phases.append,
                 )
-            except Exception:
-                # No raw exception text or input can escape this credential
-                # boundary. The transaction owns rollback and recovery.
+            except Exception as exc:
+                # Raw exception text or input cannot escape this credential
+                # boundary. Only the exception type and a scrubbed, bounded
+                # message (secrets removed) are reported. The transaction owns
+                # rollback and recovery.
                 if pending.exists() or pending.is_symlink():
                     raise HelperError("Isolated Zello setup incomplete; administrator recovery required") from None
-                detail = phases[-1] if phases else "Check the native prerequisites and preview again."
+                text = str(exc)
+                for secret in (payload.get("password", ""), payload.get("privateKey", "")):
+                    if isinstance(secret, str) and len(secret) >= 4:
+                        text = text.replace(secret, "[removed]")
+                text = re.sub(r"[^A-Za-z0-9 ._:/,'()-]", "?", text)[:160]
+                reason = type(exc).__name__ + (": " + text if text else "")
+                detail = (phases[-1] if phases else "Check the native prerequisites and preview again.") + " [" + reason + "]"
                 raise HelperError("Isolated Zello setup failed. "+detail) from None
             result["qualificationPhases"] = phases
     elif not apply:
