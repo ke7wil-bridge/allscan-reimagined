@@ -1449,7 +1449,10 @@ def host_payload(staged: Path, inventory=None, *, local_checkout: bool = False) 
                 raise UpdateError("Host helper destination is not protected")
         host_existing(target)
         result[name] = source.read_bytes()
-        # Catch invalid Python before the current container is stopped.
+        # Catch invalid Python before the current container is stopped. The
+        # inventory also carries a systemd unit, which is not Python.
+        if not name.endswith(".py"):
+            continue
         try:
             compile(result[name], name, "exec")
         except (ValueError, SyntaxError) as exc:

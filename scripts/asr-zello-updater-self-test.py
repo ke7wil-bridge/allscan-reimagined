@@ -35,7 +35,9 @@ with tempfile.TemporaryDirectory() as tmp:
     inv = up["host_inventory"](zello_names=names)
     for key, (relative, _, _) in inv.items():
         if key.startswith("zello-isolated."):
-            (staged / relative.removeprefix("payload/")).write_text("x = 2\n")
+            # The real unit file is not Python; it must still pass (#891).
+            content = (HERE / "systemd" / up["ZELLO_UNIT"]).read_text() if key.endswith(".service") else "x = 2\n"
+            (staged / relative.removeprefix("payload/")).write_text(content)
     for key, (_, target, _) in inv.items():
         if key.startswith("zello-isolated."):
             target.write_text("x = 1\n")
