@@ -33,6 +33,8 @@ function asr_ysf_net_control_statuses() { return []; }
 function asr_secure_service_runtime_json($path, $directory) {
     if ($path === '/opt/allscan-reimagined-bridges/zello/dashboard/external-dashboard.json')
         return $GLOBALS['external'] ?? null;
+    if ($path === '/run/allscan-reimagined-bridge-control/zello-dashboard.json')
+        return $GLOBALS['published'] ?? null;
     return null;
 }
 function asr_zello_connection_evidence($runtime, $now) { return true; }
@@ -93,6 +95,15 @@ try {
     $payload=asr_bridge_status_payload();
     check($payload['bridge']['zello']['online']===null && !$payload['bridge']['zello']['active'], 'stale external evidence accepted');
     check(!asr_zello_fast_relay_payload()['active'], 'stale fast relay accepted');
+    check(count($payload['bridge']['zello']['recent_users'])===1 && $payload['bridge']['zello']['audio_meter']===null
+        && count(asr_bridge_clients_payload()['zello'])===1, 'one late sample blanked the recent talkers');
+    $GLOBALS['external']['sampleEpoch']=$sample-61;
+    check(asr_zello_external_dashboard()===null, 'abandoned feed still used');
+    // Docker: the published host file is used, so no broker call is needed.
+    $GLOBALS['published']=['schema'=>1,'sampleEpoch'=>microtime(true)] + $GLOBALS['external'];
+    $GLOBALS['published']['sampleEpoch']=microtime(true); $GLOBALS['external']=null;
+    check((asr_zello_external_dashboard()['status']['channelReady'] ?? null)===true, 'published host snapshot ignored');
+    $GLOBALS['external']=$GLOBALS['published']; $GLOBALS['published']=null;
     $GLOBALS['external']['sampleEpoch']=$sample+60;
     check(asr_zello_external_dashboard()===null, 'future external sample accepted');
     echo "Zello connected-count and external dashboard API regression: PASS\n";

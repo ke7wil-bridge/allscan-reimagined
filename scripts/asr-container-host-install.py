@@ -897,7 +897,7 @@ SocketGroup={group}
 DirectoryMode=0750
 RemoveOnStop=true
 Accept=yes
-MaxConnections=4
+MaxConnections=8
 
 [Install]
 WantedBy=sockets.target

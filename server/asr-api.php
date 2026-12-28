@@ -1975,10 +1975,15 @@ function asr_zello_external_profile(array $bridges): bool {
     return false;
 }
 
-// Docker nodes: the web container cannot see the host's Zello runtime directory,
-// so the host broker hands over the one dashboard file after the same safety
-// checks (asr-container-zello-dashboard.py). Same-request repeat calls reuse it.
+// Docker nodes: the web container cannot see the host's Zello runtime directory.
+// The host publishes the one dashboard file in the shared status directory
+// (publish_host_zello_dashboard in asr_bridge_status.py). A host that is not
+// updated yet has no such file; then the host broker hands it over instead.
+// Never use the broker for normal polling: each call takes one of its few slots.
 function asr_zello_dashboard_from_host(): ?array {
+    $shared = '/run/allscan-reimagined-bridge-control';
+    $published = asr_secure_service_runtime_json($shared . '/zello-dashboard.json', $shared);
+    if ($published !== null) return $published;
     static $cache = [0.0, null];
     $helper = '/usr/local/sbin/allscan-reimagined-zello-dashboard';
     if (@filetype('/run/allscan-reimagined-host/bridge-setup.sock') !== 'socket' || !is_executable($helper)) return null;
@@ -1999,11 +2004,20 @@ function asr_zello_external_dashboard(?float $now = null): ?array {
     if (!is_array($payload) || ($payload['schema'] ?? null) !== 1) return null;
     $sample = $payload['sampleEpoch'] ?? null;
     if ((!is_int($sample) && !is_float($sample)) || !is_finite($sample)
-        || $sample > $now || $now - $sample >= 1.0) return null;
+        || $sample > $now || $now - $sample >= 60.0) return null;
     foreach (['status','talkers','relay','pcm'] as $key) {
         if (!is_array($payload[$key] ?? null)) return null;
     }
     if (!is_bool($payload['status']['channelReady'] ?? null)) return null;
+    if ($now - $sample >= 1.0) {
+        // A late sample proves nothing live, but who talked earlier is still
+        // true. Keep that history so the card's names don't blink off.
+        $payload['status']['channelReady'] = null;
+        $payload['talkers']['active'] = false;
+        $payload['talkers']['current_user'] = '';
+        $payload['relay']['active'] = false;
+        $payload['pcm'] = [];
+    }
     return $payload;
 }
 
