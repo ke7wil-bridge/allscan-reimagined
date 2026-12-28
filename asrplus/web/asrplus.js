@@ -696,8 +696,11 @@
   // Read-only; the answer is signed on the node and re-checked on the controller.
   async function watchLinkReceipt(hub,label,id){
     const deadline=Date.now()+200000
+    let pause=300
     while(Date.now()<deadline){
-      await new Promise(resolve=>window.setTimeout(resolve,3000))
+      await new Promise(resolve=>window.setTimeout(resolve,pause))
+      // Ask quickly at first (most nodes answer within a second), then ease off to every 3 seconds.
+      pause=Math.min(3000,pause*1.3)
       let payload=null
       try{
         const response=await fetch('api.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ASRPlus-Requested-With':'control'},

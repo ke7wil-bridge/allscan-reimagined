@@ -562,17 +562,19 @@ the change is intended.
 
 [screenshot: Settings file guard]
 
-### 5.10 Live talker updates
+### 5.10 Live updates
 
-Live talker updates are **off by default**. Turn them on under
-**Updates > Live talker updates** (**Follow talkers as they change**, then Save).
-Normally the dashboard learns who is talking each time it asks a node for its
-status. When enabled, the master opens one extra read-only feed to each member;
-only who is talking and who is linked is sent early, and commands and settings
-use the normal requests. The page shows how many nodes are sending live updates
-right now. If a feed stalls or ends, ASRPlus deletes
-its live cache and returns to ordinary polling. Turn this feature off first on
-a constrained master.
+Live updates are **on by default**. The master keeps one extra read-only feed
+open to each member, and the member sends who is talking and who is linked the
+moment it changes. The switch is under **Updates > Live updates** (**Follow
+talkers and links as they change**, then Save), and the page shows how many
+nodes are sending live updates right now. If a feed stalls or ends, or the
+switch is off, ASRPlus deletes its live cache and asks each node for its status
+every couple of seconds instead.
+
+Connect and disconnect buttons do not depend on this switch: the master sends
+them to the node right away. Turning live updates off lowers the load on a
+constrained master, but talkers and links then show a few seconds late.
 
 ### 5.11 Settings backups
 

@@ -57,10 +57,10 @@ if ($ok): ?>
     <ul id="log" class="update-log"></ul>
   </section>
   <section class="panel" aria-labelledby="fast-title">
-    <h2 id="fast-title">Live talker updates</h2>
-    <p class="muted">Off by default. Normally the dashboard learns who is talking on a node each time it asks that node for its status. When this is on, each node also sends who is talking the moment it changes, over a second read-only connection that uses the same locked key. Only who is talking and who is linked is sent early; commands and settings still use the normal requests, and the dashboard goes back to them on its own if the live connection drops.</p>
+    <h2 id="fast-title">Live updates</h2>
+    <p class="muted">On by default. Each node sends who is talking and who is linked the moment it changes, over a second read-only connection that uses the same locked key. If that connection drops, or you turn this off, the dashboard asks each node for its status every couple of seconds instead. Connect and disconnect buttons are sent right away either way.</p>
     <div class="updates-row">
-      <label><input id="fast-on" type="checkbox"> Follow talkers as they change</label>
+      <label><input id="fast-on" type="checkbox"> Follow talkers and links as they change</label>
       <button id="fast-save" type="button">Save</button>
     </div>
     <p class="muted" id="fast-status"></p>

@@ -4,7 +4,8 @@
 Whenever a change alters ASRPlus behavior, a setting, a default, an install or update step, or a menu page, update every instruction and doc it touches **in the same change**: this file, `README.md`, `docs/operators-manual.md`, `docs/system-requirements.md`, `package/TESTER-CHECKLIST.md`, the root `MODEL_HANDOFF.md` and the release notes. A change that leaves a doc stale is not done.
 
 ## Rules
-- Every ASRPlus feature is off by default. The master reaches members over locked-down SSH with signed commands; members never log in to it.
+- Connections and reporting must be instant or very close (Josh, 2026-12-28): never slow or hold back anything that carries connects, disconnects, talkers or status, not even to save load. Make the work cheaper instead.
+- Every ASRPlus feature is off by default, except live updates (on by default, `common/asrplus_fast.py`). The master reaches members over locked-down SSH with signed commands; members never log in to it.
 - ASR stays the source of truth (bans, favorites, bridges). ASRPlus never edits an ASR list directly.
 - Keep private Netoholics features out of public releases. Never touch Johnny's or Thomas's nodes.
 - No AI-initiated ASRPlus installs. Test on owner-assigned machines only; the multi-node harness is `qa/` and the VM tool is in the docs.

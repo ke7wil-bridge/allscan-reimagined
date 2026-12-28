@@ -17,6 +17,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -313,6 +314,90 @@ class MasterMemberTests(unittest.TestCase):
         self.assertEqual(self.links, [["/usr/sbin/asterisk", "-rx", "rpt cmd 1998 ilink 3 2000"]])
         record = json.loads((self.endpoint.RESULT_ROOT / "hub-b" / f"{command['id']}.json").read_text())
         self.assertTrue(record["remoteResult"]["ok"])
+
+    def queue_command(self, action="connect", node="2000"):
+        command = sign_command({"id": os.urandom(16).hex(), "utc": "2026-01-01T00:00:00Z", "hub": "hub-b",
+                                "localNode": "1998", "action": action, "node": node,
+                                "permanent": False, "actor": "op"}, KEY, "hub-b-k1")
+        queue = self.endpoint.QUEUE_ROOT / "hub-b"
+        queue.mkdir(parents=True, exist_ok=True)
+        temporary = queue / f".{command['id']}"
+        temporary.write_text(json.dumps(command))
+        temporary.replace(queue / f"{command['id']}.json")
+        return self.endpoint.RESULT_ROOT / "hub-b" / f"{command['id']}.json"
+
+    def wait_for(self, check, seconds=5.0):
+        began = time.monotonic()
+        while time.monotonic() - began < seconds:
+            if check():
+                return time.monotonic() - began
+            time.sleep(0.005)
+        self.fail("it never happened")
+
+    def test_a_click_goes_out_at_once_even_while_a_status_request_is_slow(self):
+        self.approve()
+        self.pull()
+        self.config["linkEvent"] = str(self.member_dir / "link-event")
+        real, in_status = self.endpoint.member_request, threading.Event()
+
+        def slow_status(definition, verb, body=None):
+            if verb == "status":
+                in_status.set()
+                time.sleep(1.5)
+            return real(definition, verb, body)
+        self.endpoint.member_request = slow_status
+        stop, wake = threading.Event(), threading.Event()
+        status = threading.Thread(target=self.endpoint.pull_member, args=(self.definition, False), daemon=True)
+        sender = threading.Thread(target=self.endpoint.command_loop, args=("hub-b", stop, wake), daemon=True)
+        try:
+            status.start()
+            sender.start()
+            self.assertTrue(in_status.wait(5))
+            first, second = self.queue_command(), self.queue_command(node="2001")
+            took = self.wait_for(lambda: first.exists() and second.exists())
+            self.assertLess(took, 1.0)  # both, without waiting for the slow status
+            self.assertTrue(status.is_alive())
+            self.assertTrue(wake.wait(1))  # and a fresh status is asked for
+            self.assertTrue(Path(self.config["linkEvent"]).exists())
+        finally:
+            stop.set()
+            sender.join(3)
+            status.join(5)
+        self.assertEqual(len(self.links), 2)
+
+    def test_an_unreachable_member_is_retried_gently_and_the_command_is_not_lost(self):
+        self.approve()
+        self.pull()
+        self.member_online = False
+        self.requests.clear()
+        stop = threading.Event()
+        sender = threading.Thread(target=self.endpoint.command_loop,
+                                  args=("hub-b", stop, threading.Event()), daemon=True)
+        result = self.queue_command()
+        try:
+            sender.start()
+            time.sleep(0.6)
+        finally:
+            stop.set()
+            sender.join(3)
+        self.assertEqual(self.requests, ["command"])  # one try, then it waits for the lease
+        self.assertFalse(result.exists())
+        self.assertEqual(len(list((self.endpoint.QUEUE_ROOT / "hub-b").glob("*.inflight"))), 1)
+
+    def test_no_command_goes_out_before_the_member_has_its_key(self):
+        self.approve()
+        self.requests.clear()
+        self.queue_command()
+        stop = threading.Event()
+        sender = threading.Thread(target=self.endpoint.command_loop,
+                                  args=("hub-b", stop, threading.Event()), daemon=True)
+        try:
+            sender.start()
+            time.sleep(0.4)
+        finally:
+            stop.set()
+            sender.join(3)
+        self.assertEqual(self.requests, [])
 
     def test_history_rows_are_enforced_by_the_node_from_a_verified_policy(self):
         self.approve()

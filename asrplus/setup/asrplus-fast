@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""ASRPlus live talker updates (master only). Optional, off by default.
+"""ASRPlus live updates (master only). On by default; the operator can turn them off.
 
   asrplus-fast show        state and which nodes have a live feed right now
-  asrplus-fast on | off    follow talkers as they change (read-only extra feed)
+  asrplus-fast on | off    follow talkers and links as they change (read-only extra feed)
   asrplus-fast --web       one JSON request on stdin (the Updates page)
 
 When on, the master keeps a second, read-only connection open to each node and
-the node sends who is talking the moment it changes. Links, capacity, commands
+the node sends who is talking and who is linked the moment it changes. Capacity
 and settings still use the normal status requests. This never changes a node.
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ def web(env: network.Env, raw: str) -> dict:
     action = request.get("action", "overview")
     try:
         if capacity.role(env) != "controller":
-            return {"ok": False, "error": "Live talker updates are managed on the master."}
+            return {"ok": False, "error": "Live updates are managed on the master."}
         if action == "save":
             return fast.save(env, on=request.get("on"), actor=str(request.get("actor", ""))[:80])
         if action != "overview":
@@ -72,7 +72,7 @@ def main(argv: list[str]) -> int:
     if args.json:
         print(json.dumps(result, indent=2))
         return 0
-    print(f"Live talker updates: {'on' if result['on'] else 'off'}")
+    print(f"Live updates: {'on' if result['on'] else 'off'}")
     for node in result["nodes"]:
         print(f"  {node['name']}: {'live' if node['live'] else 'normal status only'}")
     return 0

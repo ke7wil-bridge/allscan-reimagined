@@ -13,9 +13,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -218,6 +220,34 @@ class ArgvTables(unittest.TestCase):
             self.rt.web_file_argv("talkers", "../../etc/shadow")
         with self.assertRaises(runtime.RuntimeUnavailable):
             self.rt.web_file_argv("/etc/shadow")
+
+    def test_only_the_talker_file_can_be_followed(self):
+        argv = self.rt.web_follow_argv("talkers", "1998")
+        self.assertEqual(argv[:4], ["/usr/bin/docker", "exec", WEB, "php"])
+        self.assertEqual(argv[-1], "/run/allscan-reimagined/astapi-1998.json")
+        for name, node in (("talkers", "../../etc/shadow"), ("astdb", ""), ("/etc/shadow", "")):
+            with self.assertRaises(runtime.RuntimeUnavailable):
+                self.rt.web_follow_argv(name, node)
+
+    @unittest.skipUnless(shutil.which("php"), "needs php")
+    def test_following_prints_each_change_once_as_one_line(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        target = base / "astapi.json"
+        target.write_text('{"a":\n1}')
+        with subprocess.Popen(["php", "-r", runtime.FOLLOW_PHP, "--", str(target)],
+                              stdout=subprocess.PIPE, text=True) as process:
+            try:
+                self.assertEqual(json.loads(process.stdout.readline()), {"a": 1})
+                fresh = base / "new.json"
+                fresh.write_text('{"a": 2}')
+                began = time.monotonic()
+                fresh.replace(target)
+                self.assertEqual(json.loads(process.stdout.readline()), {"a": 2})
+                self.assertLess(time.monotonic() - began, 1.0)
+            finally:
+                process.kill()
 
     def test_updater_operations(self):
         self.assertEqual(self.rt.updater_argv("queue"), [runtime.CONTAINER_UPDATER, "queue"])

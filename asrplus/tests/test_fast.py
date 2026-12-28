@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ASRPlus live talker updates (off by default), offline.
+"""ASRPlus live updates (on by default), offline.
 
-Covers: off by default and the switch, the member's feed (changes, heartbeat,
+Covers: on by default and the switch, the member's feed (changes, heartbeat,
 unavailable when stale), one feed at a time, the master's checks of each frame
 (identity, order, clock skew, cleaning), what the dashboard collector accepts,
 the collector pointing members at the feed file, and the CLI/web entry.
@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -85,15 +86,16 @@ class Fast(unittest.TestCase):
         self.temp.cleanup()
 
     # switch
-    def test_off_by_default_then_on_and_off(self):
-        self.assertFalse(fast.overview(self.env)["on"])
-        self.assertFalse(fast.is_on(self.root / "missing.json"))
+    def test_on_by_default_then_off_and_on(self):
+        self.assertTrue(fast.overview(self.env)["on"])
+        self.assertTrue(fast.is_on(self.root / "missing.json"))
         (self.root / "bad.json").write_text("not json")
         self.assertFalse(fast.is_on(self.root / "bad.json"))
         self.assertTrue(fast.save(self.env, on=True, actor="op")["on"])
         self.assertTrue(fast.enabled(self.env))
         self.assertEqual(json.loads((self.root / fast.SETTINGS).read_text())["changedBy"], "op")
         self.assertFalse(fast.save(self.env, on=False)["on"])
+        self.assertFalse(fast.overview(self.env)["on"])  # the operator's choice stays
         with self.assertRaises(fast.FastError):
             fast.save(self.env, on="yes")
 
@@ -198,6 +200,84 @@ class Fast(unittest.TestCase):
         self.assertTrue(all(x["node"] == NODE for x in statuses))
         # talker frames keep flowing the whole time
         self.assertGreaterEqual(len([x for x in out if "snapshot" in x]), 3)
+
+    def test_a_link_command_makes_the_feed_send_fresh_statuses_until_it_settles(self):
+        event = self.root / "link-event"
+        self.assertEqual(fast.link_burst(event, NOW), "")  # no command yet
+        event.touch()
+        __import__("os").utime(event, (NOW, NOW))
+        seen = [fast.link_burst(event, NOW + step / 10) for step in range(0, 80)]
+        self.assertEqual(len(set(seen[:50])), 10)  # a new status twice a second for five seconds
+        self.assertEqual(set(seen[50:]), {""})     # then quiet
+
+    def test_docker_links_come_from_the_watcher_file(self):
+        local = {"remote_nodes": [{"node": "2001", "direction": "OUT", "mode": "T"}]}
+        path = self.root / "talkers.json"
+        path.write_text(json.dumps(watcher(links=fast.links_of(local))))
+        self.assertEqual(fast.watcher_links(path), fast.links_of(local))
+        self.assertNotIn("links", fast.snapshot_frame(json.loads(path.read_text()), NODE, NOW * 1000)["snapshot"])
+        self.assertEqual(fast.watcher_links(self.root / "none.json"), "")
+
+    def follow(self, config, change, follower=None):
+        """Run the real watcher, make one change, and time how soon its file shows it."""
+        import threading
+        import time
+        stop = threading.Event()
+        real = AGENT.modified
+
+        def modified(path):
+            if stop.is_set():
+                raise SystemExit
+            return real(path)
+        patches = [mock.patch.object(AGENT, "modified", modified)]
+        if follower:
+            docker = type("Docker", (), {"docker": True, "web_follow_argv": lambda *a: follower,
+                                         "read_text": lambda *a: None})()
+            patches.append(mock.patch.object(AGENT, "runtime", lambda config: docker))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        worker = threading.Thread(target=AGENT.watch_talkers, args=(config,), daemon=True)
+        worker.start()
+        try:
+            for step, wanted in ((None, "2001"), (change, "2002")):
+                began = time.monotonic()
+                if step:
+                    step()
+                while wanted not in fast.watcher_links(Path(config["talkerStatus"])):
+                    self.assertLess(time.monotonic() - began, 5, "the watcher never showed the link")
+                    time.sleep(0.01)
+            return time.monotonic() - began
+        finally:
+            stop.set()
+            worker.join(5)
+
+    def cache_writer(self):
+        import time
+        cache = self.root / "astapi.json"
+
+        def write(node):
+            fresh = self.root / "astapi.new"
+            fresh.write_text(json.dumps({"updated": time.time(), "current": {NODE: {
+                "remote_nodes": [{"node": node, "direction": "OUT", "mode": "T"}]}}}))
+            fresh.replace(cache)
+        write("2001")
+        return cache, write
+
+    def test_the_watcher_follows_a_link_change_at_once(self):
+        cache, write = self.cache_writer()
+        config = {"node": NODE, "eventPublishMode": "masterhub-pull", "authoritativeTalkerCache": str(cache),
+                  "talkerStatus": str(self.root / "talkers.json"), "talkerEvent": str(self.root / "event")}
+        self.assertLess(self.follow(config, lambda: write("2002")), 0.4)
+
+    @unittest.skipUnless(shutil.which("php"), "needs php")
+    def test_the_watcher_follows_a_docker_node_just_as_fast(self):
+        import asrplus_runtime
+        cache, write = self.cache_writer()
+        config = {"node": NODE, "eventPublishMode": "masterhub-pull",
+                  "talkerStatus": str(self.root / "talkers.json"), "talkerEvent": str(self.root / "event")}
+        follower = ["php", "-r", asrplus_runtime.FOLLOW_PHP.replace("+60", "+3"), "--", str(cache)]
+        self.assertLess(self.follow(config, lambda: write("2002"), follower), 0.6)
 
     def test_a_slow_status_build_never_stalls_the_talker_heartbeat(self):
         import time

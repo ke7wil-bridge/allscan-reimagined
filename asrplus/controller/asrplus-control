@@ -441,7 +441,7 @@ def main() -> int:
             command = queue_remote(command, hub, hub_name)
             response = {"ok": True, "queued": True, "id": command_id, "message": f"{action.title()} command queued; awaiting confirmed link state."}
             log_activity(actor, action, "queued", activity_summary(action, node, hub.label, permanent, link_mode=link_mode),
-                         hub, node, "Sent to the node; it carries it out within a few seconds.")
+                         hub, node, "Sent to the node right away; the dashboard shows when it is confirmed.")
         print(json.dumps(response))
         return 0 if response["ok"] else 1
     except Exception as error:

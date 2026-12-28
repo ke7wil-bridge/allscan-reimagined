@@ -68,6 +68,15 @@ WEB_FILES = {
     "talkers": "/run/allscan-reimagined/astapi-{node}.json",
     "asr-api": "/opt/asr-source/asr-api.php",
 }
+# Follows one of those files from inside the web container (which always has PHP): prints it as
+# one line each time it is replaced. One long read instead of a new `docker exec` every time.
+# It ends by itself, so a reader that goes away never leaves it behind for long.
+FOLLOW_SECONDS = 60
+FOLLOW_PHP = ('$l="";$e=time()+%d;while(time()<$e){$t=@file_get_contents($argv[1]);'
+              'if(is_string($t)&&$t!==""&&$t!==$l){$l=$t;'
+              'if(@fwrite(STDOUT,strtr($t,"\r\n","  ")."\n")===false)exit;fflush(STDOUT);}'
+              'usleep(100000);}' % FOLLOW_SECONDS)
+FOLLOW_FILES = frozenset({"talkers"})
 # Files read only from their start (the version line is near the top).
 WEB_FILE_HEAD = {"asr-api": 4096}
 
@@ -129,6 +138,13 @@ class Runtime:
         reader = (["head", "-c", str(WEB_FILE_HEAD[name])] if name in WEB_FILE_HEAD else ["cat"])
         return [self.docker_bin, "exec", self.web_container, *reader,
                 WEB_FILES[name].format(node=node)]
+
+    def web_follow_argv(self, name: str, node: str = "") -> list[str]:
+        """Follow one fixed ASR file: the same path and node checks as a single read."""
+        if name not in FOLLOW_FILES:
+            raise RuntimeUnavailable("That ASR file cannot be followed.")
+        path = self.web_file_argv(name, node)[-1]
+        return [self.docker_bin, "exec", self.web_container, "php", "-r", FOLLOW_PHP, "--", path]
 
     def updater_argv(self, operation: str, job: str = "") -> list[str]:
         if operation == "queue":
