@@ -51,7 +51,8 @@ try {
     $old = ['name'=>'N0OLD','last_seen_epoch'=>$now-115200];
     $old2 = ['name'=>'N0OLD2','last_seen_epoch'=>$now-129600];
     $fresh = ['name'=>'N0NEW','last_tx_epoch'=>$now-10];
-    $recent = ['name'=>'N0RECENT','last_seen_epoch'=>$now-7200];
+    $recent = ['name'=>'N0RECENT','last_seen_epoch'=>$now-3500];
+    $overAnHour = ['name'=>'N0HOUR','last_seen_epoch'=>$now-3700];
     $future = ['name'=>'N0FUTURE','last_tx_epoch'=>$now+1000];
     $event = ['name'=>'N0OLD','epoch'=>$now-115200,'duration_seconds'=>4];
     file_put_contents($dir.'/connected-clients.json', json_encode(['zello'=>[$fresh], 'ysf'=>[['name'=>'N0YSF','last_seen_epoch'=>$now-10]], '_asr_meta'=>['zello'=>['kind'=>'recent','mode'=>'zello'],'ysf'=>['kind'=>'current','mode'=>'ysf']]]));
@@ -65,7 +66,7 @@ try {
     $write([$old,$old2]); $payload=asr_bridge_status_payload();
     check($payload['clientCounts']['zello'] === 0 && $payload['clients']['zello'] === [] && $payload['bridge']['zello']['recent_users'] === [], 'stale Zello records survived or counted');
     check($payload['bridge']['zello']['last_source_epoch'] === $event['epoch'] && count($payload['bridge']['zello']['tx_events']) === 1, 'history/activity evidence altered');
-    $write([$fresh,$recent,$old,$future,['name'=>'N0UNKNOWN'],['last_tx_epoch'=>$now]]); $payload=asr_bridge_status_payload();
+    $write([$fresh,$recent,$overAnHour,$old,$future,['name'=>'N0UNKNOWN'],['last_tx_epoch'=>$now]]); $payload=asr_bridge_status_payload();
     check($payload['clientCounts']['zello'] === 0 && count($payload['clients']['zello']) === 2, 'fresh talkers must remain history, not connected users');
     check($payload['clients']['zello'] === $payload['bridge']['zello']['recent_users'] && $payload['clientMeta']['zello']['kind'] === 'recent', 'history provenance or card rows differ');
     check($payload['bridge']['zello']['online'] === true && $payload['clientCounts']['ysf'] === 1, 'online state or other bridge count changed');

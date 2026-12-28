@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -124,6 +125,45 @@ with tempfile.TemporaryDirectory() as tmp:
     namespace["_ke7wil_zello_clear_kick"]("Taurus 78")
     check(namespace["_ke7wil_zello_is_kicked"]("Taurus 78"), "rekey ended hold")
     check(not namespace["_ke7wil_zello_is_kicked"]("TAURUS"), "prefix neighbor incorrectly muted")
+# The isolated runtime never writes the legacy talker file. Kick must use the
+# snapshot the dashboard shows, and the runtime's own policy must then mute.
+proxy_spec = importlib.util.spec_from_file_location("zello_proxy", ROOT / "scripts/asr-zello-channel-proxy.py")
+proxy = importlib.util.module_from_spec(proxy_spec)
+sys.modules["zello_proxy"] = proxy
+proxy_spec.loader.exec_module(proxy)
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp); root.chmod(0o755)
+    policy.CONFIG = str(root / "config.json")
+    policy.ZELLO_TALKERS = str(root / "missing-legacy.json")
+    policy.ZELLO_KICKS = str(root / "asr-zello-kicks.json")
+    policy.AUDIT_LOG = str(root / "audit.jsonl")
+    snapshot = root / "zello-dashboard.json"
+    policy.ZELLO_SNAPSHOTS = (str(root / "absent" / "external-dashboard.json"), str(snapshot))
+    Path(policy.CONFIG).write_text(json.dumps({"bridges": [
+        {"id": "zello", "mode": "zello", "zelloRuntimeProfile": "external-isolated-v1"}]}))
+    now = int(time.time())
+    content = json.dumps({"schema": 1, "sampleEpoch": time.time(), "talkers": {
+        "active": True, "current_user": "Test_N0CALL",
+        "recent_users": [{"name": "Test_N0CALL", "last_tx_epoch": now - 5}]}})
+    snapshot.write_text(content); snapshot.chmod(0o644)
+    policy.write_zello_kick("TEST_N0CALL", "fixture")
+    check(snapshot.read_text() == content, "Kick rewrote the runtime's own snapshot")
+    (root / "global-bans.list").write_text("")
+    clock = [now + 1.0]
+    enforcement = proxy.Policy(root, clock=lambda: clock[0])
+    enforcement.refresh()
+    check(enforcement.blocked("Test_N0CALL"), "isolated runtime did not mute the kicked talker")
+    check(not enforcement.blocked("Test_N0CALL2"), "isolated runtime muted another talker")
+    clock[0] = now + 62.0
+    check(not enforcement.blocked("Test_N0CALL"), "isolated mute outlived one minute")
+    for unsafe in (lambda: snapshot.chmod(0o666), snapshot.unlink):
+        unsafe()
+        try:
+            policy.write_zello_kick("TEST_N0CALL", "fixture")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Kick used an unsafe or missing isolated snapshot")
 # #319: exact-name ban checks are independent of the Kick hold and radio rules.
 with tempfile.TemporaryDirectory() as tmp:
     policy.CONFIG = str(Path(tmp) / "missing-config.json")

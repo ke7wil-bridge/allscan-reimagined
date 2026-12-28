@@ -2015,7 +2015,9 @@ function formatBridgeDetailRows(value: unknown, fallback: string, mode: BridgeCl
 const BRIDGE_LAST_TALKER_MAX_AGE = 60 * 60
 // Match the collector and API retention contract exactly.
 const BRIDGE_RECENT_ACTIVITY_MAX_AGE = 24 * 60 * 60
-const ZELLO_RECENT_TALKERS_MAX_AGE = BRIDGE_RECENT_ACTIVITY_MAX_AGE
+// Same hour as Last Talker, and the same limit as the API. Older talkers are
+// still in Recent Activity.
+const ZELLO_RECENT_TALKERS_MAX_AGE = BRIDGE_LAST_TALKER_MAX_AGE
 
 function zelloRecentTalkerEpoch(item: Record<string, unknown>) {
   return Number(

@@ -3074,15 +3074,16 @@ function asr_client_epoch_value(mixed $value): int {
     return $epoch === false ? 0 : $epoch;
 }
 
-// Keep the recent-talker list aligned with the dashboard's 24-hour retention.
-// This data cannot establish whether any Zello user is currently connected.
+// The Zello card lists who talked in the last hour, like Last Talker. Keep this
+// equal to ZELLO_RECENT_TALKERS_MAX_AGE. Recent Activity keeps 24 hours from
+// tx_events. This data can't show whether a Zello user is connected now.
 function asr_zello_recent_talker_rows(array $rows, int $now): array {
     $recent = [];
     foreach ($rows as $row) {
         if (!is_array($row)) continue;
         $name = trim((string) ($row['name'] ?? $row['callsign'] ?? $row['username'] ?? $row['user'] ?? ''));
         $epoch = asr_client_epoch_value($row['last_tx_epoch'] ?? $row['tx_epoch'] ?? $row['last_talk_epoch'] ?? $row['last_seen_epoch'] ?? 0);
-        if ($name === '' || $epoch <= 0 || $epoch > $now + 300 || $now - $epoch > 86400) continue;
+        if ($name === '' || $epoch <= 0 || $epoch > $now + 300 || $now - $epoch > 3600) continue;
         $row['last_tx_epoch'] = $epoch;
         $recent[] = $row;
     }
