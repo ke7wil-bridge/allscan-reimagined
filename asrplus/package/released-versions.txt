@@ -3,3 +3,4 @@
 # Add a line when a release is built; release_guard.py (run by the test suite) enforces it.
 # 0.4.0 is the package inside the published v1.0.0-rc.1 (checksum and signature verified).
 0.4.0 fc05bb02d2d16dc56f281941cce5c2cb59905d233d88da0504c842653a9b0c60
+0.4.3 a6fd1d19b57540745bcc5e3230b3c7188c75f693a203edae44e2ba26cda62362
