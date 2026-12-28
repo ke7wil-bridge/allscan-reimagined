@@ -28,7 +28,10 @@ import re
 import stat
 import subprocess
 import sys
-from dataclasses import dataclass, field
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 MODE_FILE = Path("/etc/asrplus/runtime.json")
@@ -77,6 +80,13 @@ FOLLOW_PHP = ('$l="";$e=time()+%d;while(time()<$e){$t=@file_get_contents($argv[1
               'if(@fwrite(STDOUT,strtr($t,"\r\n","  ")."\n")===false)exit;fflush(STDOUT);}'
               'usleep(100000);}' % FOLLOW_SECONDS)
 FOLLOW_FILES = frozenset({"talkers"})
+# What one status needs from the containers, read side by side (see Runtime.prefetch).
+STATUS_FILES = (("astdb", False), ("public-status", False), ("connected-clients", False),
+                ("asr-api", False), ("talkers", True))
+# The node directory is megabytes and changes about daily; a long-running reader keeps it a minute.
+ASTDB_HOLD_SECONDS = 60
+_ASTDB: dict[str, tuple[float, str]] = {}
+_ASTDB_LOCK = threading.Lock()
 # Files read only from their start (the version line is near the top).
 WEB_FILE_HEAD = {"asr-api": 4096}
 
@@ -109,6 +119,7 @@ class Runtime:
     docker_bin: str = DOCKER
     updater: str = CONTAINER_UPDATER
     runner: object = field(default=None, compare=False, repr=False)
+    held: dict | None = field(default=None, compare=False, repr=False)
 
     # ---------------------------------------------------------- argv tables
     def asterisk_argv(self, command: str) -> list[str]:
@@ -163,7 +174,39 @@ class Runtime:
                                 timeout=timeout, check=False)
         return result.returncode, result.stdout or "", result.stderr or ""
 
+    def prefetch(self, node: str) -> "Runtime":
+        """Docker: start every read one status needs at once, instead of one after another.
+
+        Each is its own `docker exec`, so in a row they add up to more than a second. The
+        returned runtime hands out those answers; a failed read fails just as it would alone.
+        """
+        if not self.docker:
+            return self
+        command = f"rpt lstats {node}"
+        with_pool = ThreadPoolExecutor(max_workers=len(STATUS_FILES) + 1)
+        try:
+            held = {("asterisk", command): with_pool.submit(self.asterisk, command, 8)}
+            for name, per_node in STATUS_FILES:
+                read = self._directory if name == "astdb" else self.read_text
+                held[(name, str(node) if per_node else "")] = with_pool.submit(
+                    read, name, "", str(node) if per_node else "")
+        finally:
+            with_pool.shutdown(wait=False)
+        return replace(self, held=held)
+
+    def _directory(self, name: str, native_path: str, node: str) -> str | None:
+        with _ASTDB_LOCK:
+            kept = _ASTDB.get(self.web_container)
+            if kept and time.monotonic() - kept[0] < ASTDB_HOLD_SECONDS:
+                return kept[1]
+            text = self.read_text(name, native_path, node)
+            if text:
+                _ASTDB[self.web_container] = (time.monotonic(), text)
+            return text
+
     def asterisk(self, command: str, timeout: float = TIMEOUT) -> subprocess.CompletedProcess:
+        if self.held and ("asterisk", command) in self.held:
+            return self.held[("asterisk", command)].result()
         argv = self.asterisk_argv(command)
         code, out, err = self._run(argv, timeout=timeout)
         return subprocess.CompletedProcess(argv, code, out, err)
@@ -175,6 +218,8 @@ class Runtime:
 
     def read_text(self, name: str, native_path: str | Path, node: str = "") -> str | None:
         """An ASR file's text, or None when it cannot be read. Never writes."""
+        if self.held and (name, str(node)) in self.held:
+            return self.held[(name, str(node))].result()
         if not self.docker:
             try:
                 return Path(native_path).read_text(encoding="utf-8", errors="replace")

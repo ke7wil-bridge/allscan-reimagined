@@ -40,6 +40,7 @@ MAX_SKEW_SECONDS = 5           # member clock may run this far ahead of the mast
 MAX_FRAME_BYTES = 256 * 1024
 MAX_STATUS_BYTES = 1024 * 1024
 STATUS_MIN_SECONDS = 0.5   # at most two full statuses a second, even in a busy net
+LINK_BURST_STEP = 0.2      # that close together (they are built one at a time, so never faster than the node can)
 LINK_BURST_SECONDS = 5.0   # after a link command, keep sending the status until the link has settled
 HARD_STOP_SECONDS = MAX_STREAM_SECONDS + 30  # a stuck feed is killed even if a write blocks
 REFUSE_MARKER = Path("/etc/asrplus/no-fast-feed")  # a member can always opt out by creating this
@@ -146,7 +147,7 @@ def watcher_links(path: Path) -> str:
 
 
 def link_burst(event: Path, now: float) -> str:
-    """Changes twice a second for a few seconds after a link command ran, then goes quiet.
+    """Changes five times a second for a few seconds after a link command ran, then goes quiet.
 
     ASR's cache can lag behind Asterisk, and a new link takes a moment to come up. Each change
     makes the feed send one fresh full status, read from Asterisk itself.
@@ -156,19 +157,21 @@ def link_burst(event: Path, now: float) -> str:
     except OSError:
         return ""
     age = now - changed
-    return f"{changed}:{int(age / STATUS_MIN_SECONDS)}" if 0 <= age < LINK_BURST_SECONDS else ""
+    return f"{changed}:{int(age / LINK_BURST_STEP)}" if 0 <= age < LINK_BURST_SECONDS else ""
 
 
 def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
            sleep: Callable[[float], None] = time.sleep, seconds: float = MAX_STREAM_SECONDS,
            links: Callable[[], str] | None = None, status: Callable[[], dict] | None = None,
+           hurry: Callable[[], bool] | None = None,
            ) -> Iterator[str]:
     """Yield one JSON line when the talker file changes, and at least once a second.
 
     With `links` and `status`, also yield a full status frame (the same status a
     status request returns) when the set of links or the current talker changes,
     at most twice a second, so the node tables follow without waiting for the
-    next status request.
+    next status request. While `hurry` says a link command has just run, they may
+    follow each other faster.
     """
     started = clock()
     last_sent, last_key = 0.0, None
@@ -202,7 +205,7 @@ def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
                 yield line
             last_key, last_sent = key, now
         if (links is not None and status is not None and build["thread"] is None
-                and now - last_status >= STATUS_MIN_SECONDS):
+                and now - last_status >= (LINK_BURST_STEP if hurry and hurry() else STATUS_MIN_SECONDS)):
             wanted = json.dumps([links(), frame["snapshot"].get("current_talker")], sort_keys=True)
             if status_key is None:
                 status_key = wanted  # the master's normal requests already cover the start

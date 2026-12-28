@@ -221,6 +221,39 @@ class ArgvTables(unittest.TestCase):
         with self.assertRaises(runtime.RuntimeUnavailable):
             self.rt.web_file_argv("/etc/shadow")
 
+    def test_one_status_reads_the_containers_side_by_side(self):
+        calls = []
+
+        def slow(argv, stdin):
+            calls.append(argv)
+            time.sleep(0.2)
+            if "lstats" in argv[-1]:
+                return 0, "2000 x 0 OUT 00:00:01 ESTABLISHED", ""
+            return (1, "", "gone") if argv[-1].endswith("public-status.json") else (0, "text of " + argv[-1], "")
+        runtime._ASTDB.clear()
+        self.addCleanup(runtime._ASTDB.clear)
+        rt = runtime.Runtime(True, WEB, AST, runner=slow)
+        for expected in (6, 5):  # the node directory is kept for a minute, everything else is read again
+            calls.clear()
+            began = time.monotonic()
+            ready = rt.prefetch("1998")
+            self.assertIn("ESTABLISHED", ready.asterisk("rpt lstats 1998").stdout)
+            self.assertTrue(ready.read_text("talkers", "", "1998").endswith("astapi-1998.json"))
+            self.assertTrue(ready.read_text("astdb", "").endswith("astdb.txt"))
+            self.assertIsNone(ready.read_text("public-status", ""))  # a failed read still reads as failed
+            self.assertTrue(ready.read_text("asr-api", ""))
+            self.assertTrue(ready.read_text("connected-clients", ""))
+            self.assertLess(time.monotonic() - began, 0.6)  # not six times 0.2 s
+            self.assertEqual(len(calls), expected)
+
+    def test_a_status_whose_asterisk_read_fails_still_fails(self):
+        def broken(argv, stdin):
+            if "lstats" in argv[-1]:
+                raise subprocess.TimeoutExpired(argv, 8)
+            return 0, "", ""
+        with self.assertRaises(subprocess.TimeoutExpired):
+            runtime.Runtime(True, WEB, AST, runner=broken).prefetch("1998").asterisk("rpt lstats 1998")
+
     def test_only_the_talker_file_can_be_followed(self):
         argv = self.rt.web_follow_argv("talkers", "1998")
         self.assertEqual(argv[:4], ["/usr/bin/docker", "exec", WEB, "php"])

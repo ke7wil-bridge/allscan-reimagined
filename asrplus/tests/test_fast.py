@@ -207,8 +207,24 @@ class Fast(unittest.TestCase):
         event.touch()
         __import__("os").utime(event, (NOW, NOW))
         seen = [fast.link_burst(event, NOW + step / 10) for step in range(0, 80)]
-        self.assertEqual(len(set(seen[:50])), 10)  # a new status twice a second for five seconds
+        self.assertEqual(len(set(seen[:50])), 25)  # a new status five times a second for five seconds
         self.assertEqual(set(seen[50:]), {""})     # then quiet
+
+    def test_statuses_follow_faster_only_right_after_a_link_command(self):
+        class Inline:
+            def __init__(self, target, **kwargs):
+                self.start = target
+
+            def is_alive(self):
+                return False
+        for hurry, least, most in ((True, 6, 11), (False, 3, 5)):
+            clock = Clock()
+            with mock.patch.object(fast.threading, "Thread", Inline):
+                out = [json.loads(x) for x in fast.stream(
+                    self.root / "none.json", NODE, clock=clock, sleep=clock.sleep, seconds=2.0,
+                    links=lambda: str(clock.now), status=lambda: {}, hurry=lambda: hurry)]
+            sent = len([x for x in out if x.get("kind") == "status"])
+            self.assertTrue(least <= sent <= most, sent)
 
     def test_docker_links_come_from_the_watcher_file(self):
         local = {"remote_nodes": [{"node": "2001", "direction": "OUT", "mode": "T"}]}

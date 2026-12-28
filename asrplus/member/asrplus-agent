@@ -73,6 +73,9 @@ _SITE: dict[str, object] = {}
 
 def runtime(config: dict) -> asrplus_runtime.Runtime:
     """Native, or Docker when installed with --docker (fails closed if unsafe)."""
+    prepared = config.get("preparedRuntime")
+    if isinstance(prepared, asrplus_runtime.Runtime):
+        return prepared  # one status, with its container reads already under way
     return asrplus_runtime.for_config(config)
 
 
@@ -709,6 +712,9 @@ def stamped_status(config: dict) -> dict:
     status_extra = site(config, "status_extra")
     extra = status_extra(config) if status_extra else {}
     policy = active_policy(config)
+    rt = runtime(config)
+    if rt.docker:
+        config = config | {"preparedRuntime": rt.prefetch(str(config["node"]))}
     try:
         snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
@@ -1234,9 +1240,12 @@ def talkers_stream(config: dict, out=None) -> int:
                 current = (asrplus_fast.link_signature(cache, str(config["node"]))
                            or asrplus_fast.watcher_links(path))
                 return json.dumps([current, asrplus_fast.link_burst(event, time.time())])
+
+            def hurry() -> bool:
+                return bool(asrplus_fast.link_burst(event, time.time()))
             for line in asrplus_fast.stream(
                     path, str(config["node"]),
-                    links=links,
+                    links=links, hurry=hurry,
                     status=lambda: stamped_status(config)):
                 print(line, file=out, flush=True)
         except (BrokenPipeError, ValueError):

@@ -1708,8 +1708,8 @@ def build_snapshot(config: dict, label_cache=None, *, persist_echo=True, probe_c
 
 # Experimental persistent collector: polling only file metadata between
 # builds. Never install/enable alongside the existing one-shot writer.
-LOOP_CHECK_SECONDS = 0.25
-LOOP_MIN_BUILD_SECONDS = 0.5
+LOOP_CHECK_SECONDS = 0.1
+LOOP_MIN_BUILD_SECONDS = 0.25
 LOOP_HEARTBEAT_SECONDS = 2.0
 
 
