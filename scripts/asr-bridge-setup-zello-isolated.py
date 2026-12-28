@@ -171,7 +171,7 @@ def migration_doorway(prior, rendered, node):
     return prior[:old[0].start()] + prefix + new[0].group() + prior[old[0].end():]
 
 
-def render(root, plan, secrets, planner, legacy, *, uid, gid, unit, container=None):
+def render(root, plan, secrets, planner, legacy, *, uid, gid, unit, container=None, policy_dir=None):
     if plan["runtime"]["contract"] != PROFILE:
         raise ValueError("incorrect isolated Zello runtime profile")
     if any(type(x) is not int or not 0 < x < 2**31 for x in (uid,gid)):
@@ -189,6 +189,8 @@ def render(root, plan, secrets, planner, legacy, *, uid, gid, unit, container=No
     if container:
         # Docker node: the manager joins this container's network namespace.
         manager["asteriskContainer"] = container
+        if policy_dir:
+            manager["policyDir"] = str(policy_dir)
     def encode(value):
         return (json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode()
     outputs = planner.integration_files(root, plan)
@@ -950,6 +952,7 @@ class HostLifecycle:
         self.container = container  # False = read the provisioning profile
         self.runner = runner
         self.egress = egress if egress is not None else runpy.run_path(str(self.LIB/"asr-zello-egress.py"))
+        self.fence_ready = egress is not None  # injected (tests) = already scoped
         self.wall = wall or time.time
         self.sleep = sleep or time.sleep
         self.snapshot = snapshot or self.read_snapshot
@@ -965,6 +968,17 @@ class HostLifecycle:
             profile = runpy.run_path(str(HERE/"asr-provisioning-backend.py"))["load_profile"]()
             self.container = profile.asterisk_container if profile is not None else None
         return self.container
+
+    def fence(self):
+        """Egress table operations; on Docker the fence lives in the Asterisk container's namespace."""
+        if not self.fence_ready:
+            container = self.asterisk_container()
+            if container:
+                self.egress["use_container_namespace"](
+                    ["/usr/local/libexec/allscan-reimagined/asr-container-netns-exec.py",
+                     "--container",container,"--proc-root","/proc","--"])
+            self.fence_ready = True
+        return self.egress
 
     def asterisk_active(self):
         container = self.asterisk_container()
@@ -1021,7 +1035,7 @@ class HostLifecycle:
         names, _ = self.command("/usr/bin/docker","ps","-a","--format","{{.Names}}")
         if ("asr-zello-bridge" in names.splitlines()) != self.migration:
             raise RuntimeError("existing legacy Zello container")
-        if self.egress["installed"]():
+        if self.fence()["installed"]():
             raise RuntimeError("existing Zello firewall table; fresh install refused")
 
     def start(self, changed):
@@ -1144,7 +1158,7 @@ class HostLifecycle:
     def restore_firewall(self):
         if self.containers():
             raise RuntimeError("refusing firewall removal while containers remain")
-        self.egress["remove_owned"](self.uid)
+        self.fence()["remove_owned"](self.uid)
 
     def restore_legacy(self):
         if not self.migration:
@@ -1256,6 +1270,19 @@ def profile_container():
     return profile.asterisk_container if profile is not None else None
 
 
+def profile_policy_dir():
+    """Docker node: host path of the web container's admin policy directory."""
+    import runpy
+    if not os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+        return None
+    backend=runpy.run_path(str(HERE/"asr-provisioning-backend.py"))
+    profile=backend["load_profile"]()
+    if profile is None:
+        return None
+    web=backend["docker_inspect"](profile.web_container)
+    return backend["mounted_source"](web,"/var/lib/allscan-reimagined")/"admin"
+
+
 def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
                  migration=False):
     """Fresh native host transaction; caller holds the setup lock."""
@@ -1267,6 +1294,7 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
     if plan["digest"]!=expected_digest:
         raise ValueError("isolated Zello preview is stale; preview again")
     container=profile_container()
+    policy_dir=profile_policy_dir()
     web_gid=grp.getgrnam("www-data").gr_gid
     if web_gid<=0:
         raise ValueError("invalid web reader group")
@@ -1278,7 +1306,7 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
         raise ValueError("unsafe staged service unit")
     unit=unit_path.read_bytes()
     # Reject missing/unsafe credentials and existing state before provisioning.
-    render(root,plan,secrets,planner,legacy,uid=1,gid=1,unit=unit,container=container)
+    render(root,plan,secrets,planner,legacy,uid=1,gid=1,unit=unit,container=container,policy_dir=policy_dir)
     for logical in (set(directory_spec(1,1,web_gid)) |
                     (fixed_paths(planner)-{planner.CONFIG,planner.RPT,planner.MODULES})):
         if os.path.lexists(legacy.rooted(root,logical)) and not (
@@ -1288,7 +1316,7 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
     uid,gid=provision_account()
     if web_gid==gid:
         raise ValueError("service and web groups must be distinct")
-    outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit,container=container)
+    outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit,container=container,policy_dir=policy_dir)
     evidence=retirement_evidence(root,plan,outputs,legacy,planner,uid,
                                  existing=migration)
     return transact(root,plan,outputs,directory_spec(uid,gid,web_gid),
