@@ -1921,8 +1921,13 @@ EOF
   apache2ctl configtest
   # A graceful reload leaves long-lived PHP/SSE workers running with the
   # previous release code and shared-cache schema. Fully replace those
-  # workers after the new web tree and Apache policy are in place.
-  systemctl restart apache2
+  # workers after the new web tree and Apache policy are in place. An
+  # immediate (non-graceful) Apache restart does that while keeping the port
+  # open; a service stop waits on busy workers and can refuse dashboards for
+  # a minute in the middle of an update.
+  if ! { systemctl is-active --quiet apache2 && apache2ctl -k restart; }; then
+    systemctl restart apache2
+  fi
 fi
 
 if [ "$BRIDGE_LIFECYCLE_FAILED" = "1" ]; then

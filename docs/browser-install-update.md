@@ -46,7 +46,7 @@ exact compatibility layer and a pinned, verified upstream AllScan archive.
 1. Choose **Check for Update**. ASR reports the current and latest published versions.
 2. Choose **Run Preflight**. It checks compatibility with installed stock AllScan, service and configuration readiness, disk space, backup storage, and whether restart or reboot is required.
 3. Choose **Install verified update**, then **Confirm update**. ASR queues one root-owned job. You may close the browser while it runs.
-4. Return to **Admin → Update ASR** to see progress. Reload ASR after a successful health check.
+4. Return to **Admin → Update ASR** to see progress. ASR reloads itself after a successful health check.
 
 The browser can request only fixed updater operations. The helper selects release assets from the ASR GitHub repository, checks their expected names and URLs, verifies the companion SHA-256 digest, validates archive contents, creates a rollback backup, applies the release, and runs application health checks. It does not install a GitHub branch, user-provided URL, path, shell command, or service name.
 
