@@ -1766,6 +1766,7 @@ function App({ config }: { config: RuntimeConfig }) {
     let retryTimer: number | undefined
     let inFlight = false
     let consecutiveFailures = 0
+    let verifiedAdmin = false
 
     const refreshAuthStatus = async () => {
       // Polling, focus and wake events share one request. Previously each event
@@ -1776,6 +1777,7 @@ function App({ config }: { config: RuntimeConfig }) {
       try {
         const next = await fetchAuthStatus()
         if (!cancelled) {
+          verifiedAdmin = next.isAdmin
           // A repeated, identical verified permission snapshot should not
           // invalidate the controls or any auth-dependent effects.
           setAuthStatus((current) => (
@@ -1796,8 +1798,13 @@ function App({ config }: { config: RuntimeConfig }) {
           if (!next.canRead && !(next.passkeysEnabled && passkeysSupported())) window.location.assign(asrPath('user/'))
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && readJobId() && verifiedAdmin) {
+          // An update restarts the web server. Keep the update screen up and
+          // check again; the server still authorizes every request itself.
+          retryTimer = window.setTimeout(() => void refreshAuthStatus(), 2500)
+        } else if (!cancelled) {
           // Fail closed on uncertain authentication, but recover automatically.
+          verifiedAdmin = false
           setAuthStatus(loggedOutAuth)
           setSystemHealthOpen(false)
           setReleaseResult(null)
@@ -3955,7 +3962,7 @@ function App({ config }: { config: RuntimeConfig }) {
     return (
       <main className="min-h-screen bg-[#151515] text-[#eaf4f8] flex items-center justify-center px-6"
         role="status" aria-live="polite" aria-busy="true">
-        <p>{authChecked ? 'Redirecting to login…' : 'Verifying dashboard access…'}</p>
+        <p>{authChecked ? 'Redirecting to login…' : readJobId() ? 'Updating, don’t refresh. This page reloads itself.' : 'Verifying dashboard access…'}</p>
       </main>
     )
   }
