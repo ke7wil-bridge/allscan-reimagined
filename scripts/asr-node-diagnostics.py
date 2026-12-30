@@ -100,6 +100,37 @@ def warning_for(sample, state):
     if state["swapRiseCount"] >= 2: warnings.append("Swap use is rising across repeated samples.")
     return warnings
 
+CONFIG = Path(os.getenv("ASR_RUNTIME_CONFIG_PATH", "/etc/allscan-reimagined/config.json"))
+
+def local_node():
+    try: node = str(json.loads(CONFIG.read_text()).get("node", ""))
+    except (OSError, ValueError, AttributeError): return ""
+    return node if re.fullmatch(r"\d{3,10}", node) else ""
+
+def node_loaded(node, runner=subprocess.run):
+    """True/False: does Asterisk list this node as loaded; None when unknown
+    (Asterisk not answering, so other checks own that failure)."""
+    container = os.getenv("ASR_ASTERISK_LOG_CONTAINER", "").strip()
+    if container and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", container): return None
+    cmd = (["/usr/bin/docker", "exec", container] if container else []) + ["asterisk", "-rx", "rpt localnodes"]
+    try: r = runner(cmd, capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired): return None
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0 or "Unable to connect" in out: return None
+    return node in {line.strip() for line in (r.stdout or "").splitlines()}
+
+def node_unloaded_warning(state, node=None, loaded=None):
+    """Warn only after two failing checks in a row, so a normal startup or a
+    quick restart never raises it. Asterisk running without the node loaded
+    means no connections and no audio (seen after a boot-order race)."""
+    node = local_node() if node is None else node
+    if not node: state["nodeUnloadedCount"] = 0; return None
+    loaded = node_loaded(node) if loaded is None else loaded
+    if loaded is not False: state["nodeUnloadedCount"] = 0; return None
+    state["nodeUnloadedCount"] = int(state.get("nodeUnloadedCount", 0)) + 1
+    if state["nodeUnloadedCount"] < 2: return None
+    return f"Your node ({node}) is not loaded in the radio software, so it cannot connect or hear anyone. Restarting Asterisk usually fixes this."
+
 def offender(rows):
     eligible = [r for r in aggregate(rows) if not PROTECTED.search(r["name"]) and r["pssKb"] >= 96 * 1024]
     return eligible[0] if eligible else None
@@ -491,6 +522,8 @@ def sample_once(allow_recovery=True):
     if queue_health.get("stall", {}).get("suspected"):
         warnings.append("Asterisk IAX2 stall signature in the last 5 minutes (" +
                         ", ".join(queue_health["stall"]["reasons"]) + "); links may be dropping.")
+    unloaded = node_unloaded_warning(state)
+    if unloaded: warnings.append(unloaded)
     recovery = recover(sample, rows, state) if allow_recovery else None
     atomic(STATE, state, 0o600)
     record = {"sample": sample, "warnings": warnings, "snapshot": rows[:30] if warnings else [], "recovery": recovery}
@@ -522,6 +555,22 @@ def self_test():
         globals()["LOG"].write_bytes(b"x"*(ROTATE_BYTES+1)); rotate(int(time.time()))
         assert list(root.glob("*.gz")) and sum(p.stat().st_size for p in root.iterdir()) <= TOTAL_CAP_BYTES
         globals()["STATE_DIR"], globals()["LOG"] = old_state, old_log
+    # Node-not-loaded warning: two failing checks in a row, recovery clears it,
+    # unknown (Asterisk unreachable) never warns.
+    class Out:
+        def __init__(self, text, rc=0): self.stdout, self.stderr, self.returncode = text, "", rc
+    assert node_loaded("1234", lambda *a, **k: Out("1234\n5678\n")) is True
+    assert node_loaded("1234", lambda *a, **k: Out("5678\n")) is False
+    assert node_loaded("1234", lambda *a, **k: Out("Unable to connect to remote asterisk")) is None
+    assert node_loaded("1234", lambda *a, **k: Out("", 1)) is None
+    st = {}
+    assert node_unloaded_warning(st, "1234", False) is None
+    msg = node_unloaded_warning(st, "1234", False)
+    assert msg and "1234" in msg and "not loaded" in msg and len(msg) <= 160
+    assert node_unloaded_warning(st, "1234", None) is None and st["nodeUnloadedCount"] == 0
+    assert node_unloaded_warning(st, "1234", False) is None
+    assert node_unloaded_warning(st, "1234", True) is None and st["nodeUnloadedCount"] == 0
+    assert node_unloaded_warning(st, "", False) is None
     print("node diagnostics self-test: PASS")
 
 def main():
