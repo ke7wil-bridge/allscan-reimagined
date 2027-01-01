@@ -62,11 +62,45 @@
     return ['', ''];
   }
 
+  // "Update now" and "Roll back" on a node's row. The server says whether each is possible and why not
+  // (a plain sentence). The reason is shown as text under a disabled button, not only as a tooltip.
+  function nodeActions(td, node, locked) {
+    let saidLocked = false;   // the running-update sentence is shown once per row, not once per button
+    const add = (field, label, ask, body) => {
+      const info = node[field];
+      if (!info || typeof info !== 'object') return;
+      const wrap = make('div', `update-action is-${field === 'rollback' ? 'rollback' : 'update-now'}`);
+      const button = make('button', '', label);
+      button.type = 'button';
+      button.setAttribute('aria-label', `${label}: ${node.label}`);
+      const usable = info.available === true && !locked;
+      button.disabled = !usable;
+      button.addEventListener('click', () => {
+        if (!usable || busy) return;
+        if (confirm(ask(info))) act(body(info), field === 'rollback' ? `Rolling ${node.label} back.` : `Updating ${node.label}.`).catch(ignore);
+      });
+      wrap.append(button);
+      let why = usable ? '' : (info.reason || '');
+      if (!usable && !why && locked && !saidLocked) { why = 'An update or rollback is already running.'; saidLocked = true; }
+      if (why) wrap.append(make('span', 'update-reason muted', why));
+      td.append(wrap);
+    };
+    const target = view.offer && view.offer.ok ? view.offer.version : '';
+    add('updateNow', 'Update now',
+      () => `Update ${node.label} (node ${node.node}) now${target ? ` to ASR ${target}` : ''}? Only this node is updated; no other node is touched.`,
+      () => ({ action: 'start', nodes: [node.id] }));
+    add('rollback', 'Roll back',
+      (info) => `Roll back ${node.label} (node ${node.node}) to ASR ${info.version}? ASR on this node goes back to ${info.version}. ASRPlus on the node stays as it is.`,
+      (info) => ({ action: 'rollback', node: node.id, version: info.version }));
+  }
+
   function renderNodes() {
     const byId = new Map(view.nodes.map((node) => [node.id, node]));
     const body = $('nodes').tBodies[0];
     body.replaceChildren();
     const locked = Boolean(view.run && ['running', 'paused', 'held'].includes(view.run.status));
+    // An older master sends neither field: then there is no Actions column at all.
+    const hasActions = view.nodes.some((node) => node.updateNow || node.rollback);
     order.forEach((entry, index) => {
       const node = byId.get(entry.id);
       if (!node) return;
@@ -107,6 +141,18 @@
         move.append(button);
       });
       body.append(row);
+      if (hasActions && (node.updateNow || node.rollback)) {
+        // Directly under the node's row, pinned to the left edge so a phone sees it without scrolling the table sideways.
+        const extra = document.createElement('tr');
+        extra.className = 'update-actions-row';
+        const td = document.createElement('td');
+        td.colSpan = row.cells.length;
+        const inner = make('div', 'update-actions');
+        nodeActions(inner, node, locked);
+        td.append(inner);
+        extra.append(td);
+        body.append(extra);
+      }
     });
     $('save-order').disabled = locked || !edited;
   }
@@ -164,8 +210,14 @@
     return { finished, total, failed, percent, done: run.status === 'complete', stopped: run.status === 'held' || failed > 0 };
   }
 
-  function nodeRow(item) {
-    const [word, kind] = NODE_WORDS[item.state] || [item.stateText || item.state, 'waiting'];
+  // A run that is over (finished, cancelled) or stopped by a failure will not start the nodes it had not reached.
+  const runIsOver = (run) => Boolean(run && (['complete', 'cancelled', 'held'].includes(run.status) || (run.nodes || []).some((n) => n.state === 'failed')));
+
+  function nodeRow(item, rollback = false, over = false) {
+    let [word, kind] = NODE_WORDS[item.state] || [item.stateText || item.state, 'waiting'];
+    if (rollback && word === 'Updating') word = 'Rolling back';
+    const neverRan = over && ['pending', 'skipped'].includes(item.state) && !(item.progress && item.progress.step > 0);
+    if (neverRan) word = 'Not started';
     const p = item.progress && Number.isFinite(item.progress.percent) ? item.progress : null;
     const li = make('li', `run-node is-${kind}`);
     li.dataset.node = String(item.id || item.label);
@@ -175,7 +227,7 @@
     if (p) {
       const percent = kind === 'complete' ? 100 : p.percent;
       const detail = make('div', 'rollout-progress-summary');
-      let text = 'Waiting for its turn';
+      let text = neverRan ? 'Not started' : 'Waiting for its turn';
       if (kind === 'complete') text = 'All steps done';
       else if (p.stopped || kind === 'failed') text = `Stopped at step ${Math.max(1, p.step)} of ${p.steps}${p.label ? `: ${p.label}` : ''}`;
       else if (p.step > 0) text = `Step ${p.step} of ${p.steps}${p.label ? `: ${p.label}` : ''}`;
@@ -193,9 +245,24 @@
         li.append(heard);
       }
     }
-    if (item.message) li.append(make('div', 'run-message muted', item.message));
+    if (item.message) li.append(make('div', 'run-message muted', String(item.message).replace(/\brollout\b/gi, (w) => (w[0] === 'R' ? 'Update' : 'update'))));
     return li;
   }
+
+  // While an update runs or is stopped needing attention, its panel moves to the top of the page (a phone should not scroll
+  // past everything else to see it). Idle, it sits where it always did. It never moves while someone is typing in the page.
+  const runSection = () => $('run-title').closest('section');
+  const typing = () => { const a = document.activeElement; return Boolean(a && a.matches && a.matches('input, select, textarea') && !a.matches('input[type="checkbox"]')); };
+  function placeProgress(active) {
+    const section = runSection();
+    const home = $('log-title').closest('section');
+    const first = document.querySelector('main > section');
+    const wantTop = active;
+    const isTop = section === first;
+    if (wantTop === isTop || typing()) return;
+    if (wantTop) first.before(section); else home.before(section);
+  }
+  document.addEventListener('focusout', () => { if (view) setTimeout(() => placeProgress(Boolean(view.run && ['running', 'paused', 'held'].includes(view.run.status))), 0); });
 
   function renderRun() {
     const run = view.run;
@@ -205,7 +272,8 @@
     box.replaceChildren();
     const active = Boolean(run && ['running', 'paused', 'held'].includes(run.status));
     if (run) {
-      $('run-state').textContent = `ASR ${run.target.version}, started ${when(run.startedEpoch)}` + (run.reason ? `. ${run.reason}` : '');
+      const rollback = run.kind === 'rollback';   // a missing kind is an update
+      $('run-state').textContent = `${rollback ? 'Roll back to ASR' : 'ASR'} ${run.target.version}, started ${when(run.startedEpoch)}` + (run.reason ? `. ${run.reason}` : '');
       $('run-state').className = run.status === 'held' ? 'state-error' : 'muted';
       const sum = overall(run);
       const kind = sum.done && !sum.failed ? 'is-complete' : sum.stopped ? 'is-failed' : '';
@@ -221,11 +289,12 @@
       wrap.append(head, bar(run.status === 'complete' && !sum.failed ? 100 : sum.percent, 'Overall update progress'));
       if (lostContact) wrap.append(make('div', 'state-warn run-lost', 'Lost contact with this page\'s server for a moment. Showing the last known progress and trying again; nothing has been marked failed.'));
       box.append(wrap);
-      run.nodes.forEach((node) => list.append(nodeRow(node)));
+      run.nodes.forEach((node) => list.append(nodeRow(node, rollback, runIsOver(run))));
     } else {
-      $('run-state').textContent = 'No rollout yet.';
+      $('run-state').textContent = 'No update yet.';
       $('run-state').className = 'muted';
     }
+    placeProgress(active);
     $('start').hidden = active;
     $('start').disabled = !view.enabled || !(view.offer && view.offer.ok) || edited;
     $('pause').hidden = !active || run.status !== 'running';
@@ -252,7 +321,7 @@
     }
     $('switch-state').textContent = view.blockedBy
       ? 'Another update system already manages this network, so rolling updates stay off here.'
-      : view.enabled ? 'On. Nothing happens until you start a rollout.' : 'Off. Turn it on to update nodes from here.';
+      : view.enabled ? 'On. Nothing happens until you start an update.' : 'Off. Turn it on to update nodes from here.';
     $('switch').textContent = view.enabled ? 'Turn off' : 'Turn on';
     $('switch').disabled = Boolean(view.blockedBy) && !view.enabled;
     $('check').disabled = false;
@@ -282,10 +351,44 @@
     log.replaceChildren();
     (view.journal || []).slice(0, 15).forEach((row) => {
       const item = document.createElement('li');
-      item.textContent = `${when(row.epoch)}: ${row.event}${row.node ? ` · ${row.node}` : ''}${row.detail ? ` · ${row.detail}` : ''}`;
+      const [text, title] = journalLine(row);
+      item.textContent = `${when(row.epoch)}: ${text}`;
+      if (title) item.title = title;
       log.append(item);
     });
     schedule();
+  }
+
+  // One plain line for a journal entry: the node's name instead of its id, no internal words or update ids
+  // (those go in the hover title). An event this page does not know still reads as words.
+  function nodeName(id) {
+    const known = (view.nodes || []).find((node) => node.id === id)
+      || ((view.run && view.run.nodes) || []).find((node) => node.id === id);
+    if (known && known.label) return known.label;
+    return id ? `node ${String(id).replace(/^n(?=\d)/, '')}` : 'a node';
+  }
+  function journalLine(row) {
+    const event = String(row.event || '');
+    const name = nodeName(row.node);
+    const detail = String(row.detail || '');
+    const internal = /^\d{8}-\d{6}-[0-9a-f]+$/.test(detail);   // an update id
+    const known = {
+      'rollout-started': () => `Update started${detail ? ` to ${detail}` : ''}`,
+      'rollout-cancelled': () => 'Update cancelled',
+      'rollout-complete': () => 'Update finished',
+      'rollout-held': () => `Update stopped${detail ? `: ${detail}` : ''}`,
+      cancel: () => `Cancel recorded for ${name}`,
+      dispatched: () => `Update sent to ${name}`,
+      installing: () => `${name} is installing the update`,
+      verifying: () => `${name} is settling after the update`,
+      installed: () => `Installed ${detail || 'the update'} on ${name}`,
+      'rollback-started': () => `Rolling back ${name}${detail ? ` (${detail})` : ''}`,
+      'rolled-back': () => `Rolled back ${name}${detail ? ` to ${detail}` : ''}`,
+    };
+    if (known[event]) return [known[event](), internal ? detail : ''];
+    const words = event.replace(/^rollout-/, 'update-').replace(/[-_]+/g, ' ').trim() || 'Something happened';
+    const text = words.charAt(0).toUpperCase() + words.slice(1);
+    return [`${text}${row.node ? ` (${name})` : ''}${detail && !internal ? `: ${detail}` : ''}`, internal ? detail : ''];
   }
 
   function windowInputs() {
@@ -332,11 +435,11 @@
   });
   $('anytime').addEventListener('change', windowInputs);
   $('start').addEventListener('click', () => {
-    if (confirm('Start updating the ticked nodes, one at a time, in this order?')) act({ action: 'start' }, 'Rollout started.').catch(ignore);
+    if (confirm('Start updating the ticked nodes, one at a time, in this order?')) act({ action: 'start' }, 'Update started.').catch(ignore);
   });
   ['pause', 'resume', 'skip'].forEach((name) => $(name).addEventListener('click', () => act({ action: name }).catch(ignore)));
   $('cancel').addEventListener('click', () => {
-    if (confirm('Cancel this rollout? Nodes already updated stay updated.')) act({ action: 'cancel' }, 'Rollout cancelled.').catch(ignore);
+    if (confirm('Cancel this update? Nodes already updated stay updated.')) act({ action: 'cancel' }, 'Update cancelled.').catch(ignore);
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh().catch(ignore); });
   refresh().catch(ignore);

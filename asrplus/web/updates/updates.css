@@ -113,3 +113,18 @@
 @media (prefers-reduced-motion: reduce) {
   .update-light.light-updating { animation: none; }
 }
+
+/* Update now / Roll back: a steady two-column grid under the node's row (one column on a phone), each button with its reason right below it,
+   pinned left so a phone sees them without scrolling the table sideways. */
+.update-actions-row td { padding-top: 0; border-top: 0; }
+.update-actions { position: sticky; left: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 16rem)); gap: 8px 24px; align-items: start;
+  width: min(100%, calc(100vw - 72px)); box-sizing: border-box; padding: 4px 0 10px; }
+.update-action { display: grid; gap: 4px; justify-items: start; align-content: start; min-width: 0; }
+.update-action.is-update-now { grid-column: 1; }
+.update-action.is-rollback { grid-column: 2; }
+.update-reason { display: block; white-space: normal; font-size: 13px; }
+.update-action button:disabled { opacity: .4; cursor: not-allowed; filter: grayscale(1); border-style: dashed; box-shadow: none; }
+@media (max-width: 640px) {
+  .update-actions { grid-template-columns: minmax(0, 1fr); }
+  .update-action.is-update-now, .update-action.is-rollback { grid-column: 1; }
+}

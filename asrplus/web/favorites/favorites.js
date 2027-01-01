@@ -97,7 +97,7 @@
   async function run(body) {
     if (busy) return;
     busy = true; $('share-on').disabled = true; $('refresh').disabled = true;
-    try { notice(''); render(await call(body)); }
+    try { if (body) notice(''); render(await call(body)); }   // the 5-second refresh must not wipe an error the person has not read yet
     catch (error) { notice(error.message || 'Request failed.'); if (data) $('share-on').checked = data.on; }
     finally { busy = false; $('share-on').disabled = !data; $('refresh').disabled = false; }
   }

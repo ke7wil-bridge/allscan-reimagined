@@ -1,0 +1,43 @@
+// Update now / Roll back against the Update Manager's own overview() output (updates_real_views_860.py).
+// Run: node asrplus/tests/updates_actions_real_browser.cjs   (it runs updates_real_views_860.py itself; PLAYWRIGHT_FROM=<checkout with node_modules>/)
+const { spawn, execFileSync } = require('child_process'); const path = require('path'); const assert = require('assert')
+const { chromium, web, stub, free, realNetwork } = require('./updates_browser_common.cjs')
+const tmp = realNetwork('asrplus-realact-')
+const views = JSON.parse(execFileSync('/usr/bin/python3', [path.join(__dirname, 'updates_real_views_860.py')], { encoding: 'utf8', maxBuffer: 1 << 26 }))
+;(async () => {
+  const port = await free()
+  const php = spawn('/usr/bin/php', ['-S', `127.0.0.1:${port}`, '-t', web], { stdio: 'ignore', env: { ...process.env, ASRPLUS_ASR_COMMON: stub, ASRPLUS_NETWORK_PATH: tmp + '/network.json', ASRPLUS_CACHE_DIR: tmp } })
+  await new Promise(r => setTimeout(r, 600))
+  const browser = await chromium.launch()
+  try {
+    for (const [dev, w, h] of [['desktop', 1440, 900], ['phone', 390, 844]]) {
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: dev === 'phone' })
+      await ctx.addCookies([{ name: 'stub_user', value: 'admin', url: `http://127.0.0.1:${port}` }])
+      await ctx.route('**/asr/**', r => r.fulfill({ status: 404, body: '' }))
+      const open = async (name, posts) => {
+        const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(String(e)))
+        await page.route('**/updates/api.php', async r => { if (r.request().method() === 'POST') posts.push(JSON.parse(r.request().postData())); return r.fulfill({ contentType: 'application/json', body: JSON.stringify(views[name]) }) })
+        await page.goto(`http://127.0.0.1:${port}/updates/`); await page.waitForSelector('#nodes tbody tr'); await page.waitForTimeout(400); page.on('dialog', d => d.accept())
+        return [page, errors]
+      }
+      const btn = (p, label, who) => p.getByRole('button', { name: `${label}: ${who}` })
+      let posts = []; let [p, errors] = await open('buttons-available', posts)
+      assert.strictEqual(await btn(p, 'Roll back', 'Hub B').isDisabled(), false); assert.strictEqual(await btn(p, 'Update now', 'Hub B').isDisabled(), true)
+      assert.strictEqual(await btn(p, 'Update now', 'Hub C').isDisabled(), false); assert.strictEqual(await btn(p, 'Roll back', 'Hub C').isDisabled(), true)
+      assert.ok(await p.getByText('Already up to date.').isVisible()); assert.ok(await p.getByText('There is no earlier version to go back to.').first().isVisible())
+      await btn(p, 'Roll back', 'Hub B').click(); await p.waitForTimeout(250)
+      assert.deepStrictEqual(posts.at(-1), { action: 'rollback', node: 'hub-b', version: '1.2.0' })
+      await btn(p, 'Update now', 'Hub C').click(); await p.waitForTimeout(250)
+      assert.deepStrictEqual(posts.at(-1), { action: 'start', nodes: ['hub-c'] })
+      assert.deepStrictEqual(errors, []); await p.close()
+      posts = []; ;[p, errors] = await open('rollback-running', posts)
+      assert.strictEqual(await p.locator('#nodes tbody button', { hasText: /Update now|Roll back/ }).evaluateAll(bs => bs.length > 0 && bs.every(x => x.disabled)), true)
+      assert.ok(await p.getByText('An update or rollback is already running.').first().isVisible())
+      assert.ok((await p.textContent('#run-state')).startsWith('Roll back to ASR 1.2.0'), await p.textContent('#run-state'))
+      const t = await p.textContent('#run-nodes'); assert.ok(t.includes('Step 2 of 3: Putting the previous version back'), t); assert.ok(t.includes('Rolling back'), t)
+      assert.strictEqual(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+      assert.deepStrictEqual(errors, []); await p.close(); await ctx.close()
+    }
+    console.log('ASRPlus Update now / Roll back against the real Update Manager output passed')
+  } finally { await browser.close(); php.kill() }
+})().catch(e => { console.error(e); process.exit(1) })

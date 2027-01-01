@@ -404,11 +404,11 @@ at a time. Rolling updates are **off by default**.
 1. Open **Updates & backups > Update all nodes**.
 2. Turn the feature on for the participating nodes.
 3. The master is first by default, then the members. Reorder them if you
-   need a different rollout order. Each node shows a light: green up to date,
+   need a different update order. Each node shows a light: green up to date,
    amber update available or updating, red update failed, grey not known yet.
 4. Check for an update. A check does not download or install it.
 5. Review the pinned version and checksum.
-6. Start the rollout.
+6. Start updating.
 
 [screenshot: Rolling updates, Nodes and order]
 
@@ -430,7 +430,7 @@ result. If ASR updated but ASRPlus did not, retry only checks the node again: it
 holds until ASRPlus on that node is repaired (run `sudo ./install.sh --upgrade`
 from the release's `payload/asrplus` folder there). You can also skip the node;
 its ASRPlus is tried again with the next ASR release. If a node's progress cannot be read
-several times in a row, the rollout holds, though the install may still be
+several times in a row, the update holds, though the install may still be
 running there. Another maintenance owner or update system causes a refusal.
 
 ### 5.5 Schedule control
