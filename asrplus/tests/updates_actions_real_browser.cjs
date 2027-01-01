@@ -1,12 +1,8 @@
 // Update now / Roll back against the Update Manager's own overview() output (updates_real_views_860.py).
 // Run: node asrplus/tests/updates_actions_real_browser.cjs   (it runs updates_real_views_860.py itself; PLAYWRIGHT_FROM=<checkout with node_modules>/)
-const { createRequire } = require('module')
-const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || __filename)('playwright')
-const { spawn, execFileSync } = require('child_process'); const fs = require('fs'); const os = require('os'); const path = require('path'); const net = require('net'); const assert = require('assert')
-const web = path.resolve(__dirname, '..', 'web'); const stub = path.resolve(__dirname, 'test_web_stub_asr.php')
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asrplus-realact-'))
-fs.writeFileSync(tmp + '/network.json', JSON.stringify({ schema: 1, networkId: 'test-net', name: 'Test Network', hubs: [{ id: 'master', node: '2000', label: 'Master', controller: true }, { id: 'hub-b', node: '2001', label: 'Hub B' }, { id: 'hub-c', node: '2002', label: 'Hub C' }] }))
-const free = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) }) })
+const { spawn, execFileSync } = require('child_process'); const path = require('path'); const assert = require('assert')
+const { chromium, web, stub, free, realNetwork } = require('./updates_browser_common.cjs')
+const tmp = realNetwork('asrplus-realact-')
 const views = JSON.parse(execFileSync('/usr/bin/python3', [path.join(__dirname, 'updates_real_views_860.py')], { encoding: 'utf8', maxBuffer: 1 << 26 }))
 ;(async () => {
   const port = await free()

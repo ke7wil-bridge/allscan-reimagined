@@ -5,7 +5,7 @@ const { createRequire } = require('module')
 const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || __filename)('playwright')
 const { spawn } = require('child_process'); const fs = require('fs'); const os = require('os'); const path = require('path'); const net = require('net'); const assert = require('assert')
 const web = path.resolve(__dirname, '..', 'web'); const stub = path.resolve(__dirname, 'test_web_stub_asr.php')
-const outDir = process.argv[2] || ''; if (outDir) fs.mkdirSync(outDir, { recursive: true })
+const outDir = require('./updates_browser_common.cjs').outputFolder(process.argv[2])
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asrplus-upd-act-'))
 fs.writeFileSync(tmp + '/network.json', JSON.stringify({ schema: 1, networkId: 'test-net', name: 'Test Network', hubs: [
   { id: 'hub-a', node: '2001', label: 'Hub A', controller: true }, { id: 'hub-b', node: '2002', label: 'Hub B' }, { id: 'hub-c', node: '2003', label: 'Hub C' }] }))
