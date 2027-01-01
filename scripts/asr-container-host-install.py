@@ -29,6 +29,9 @@ ASTERISK_SERVICE_UNIT = Path("/etc/systemd/system/allscan-reimagined-container-a
 UPDATE_SERVICE_UNIT = Path("/etc/systemd/system/allscan-reimagined-container-update@.service")
 ECHOLINK_SERVICE_UNIT = "allscan-reimagined-echolink-docker-641890.service"
 ECHOLINK_SERVICE_DEST = Path("/usr/local/libexec/asr-echolink-docker-641890")
+ECHOLINK_WATCHDOG = "allscan-reimagined-echolink-watchdog-641890"
+ECHOLINK_WATCHDOG_DEST = Path("/usr/local/libexec/asr-echolink-watchdog-641890")
+ECHOLINK_WATCHDOG_SCRIPT = "asr-echolink-docker-watchdog.sh"
 ECHOLINK_SERVICE_FILES = (
     "asr-echolink-session-identity.py", "asr-echolink-docker-transport.py",
     "asr-echolink-docker-feed-writer.py", "asr-echolink-docker-service.py",
@@ -217,6 +220,24 @@ def refresh_echolink_service(source: Path, dest: Path = ECHOLINK_SERVICE_DEST,
             run(["systemctl", "start", ECHOLINK_SERVICE_UNIT], check=False, timeout=60)
         raise
     return sorted(new)
+
+
+def install_echolink_watchdog(source: Path, service: Path = ECHOLINK_SERVICE_DEST,
+                              dest: Path = ECHOLINK_WATCHDOG_DEST,
+                              units: Path = Path("/etc/systemd/system"), run=subprocess.run) -> bool:
+    """Restart an installed EchoLink identity service after a failure."""
+    if not os.path.lexists(service):
+        return False
+    ops = source.parent / "ops" / "talker-authority"
+    dest.mkdir(mode=0o755, exist_ok=True)
+    atomic_bytes(dest / ECHOLINK_WATCHDOG_SCRIPT,
+                 (source / ECHOLINK_WATCHDOG_SCRIPT).read_bytes(), 0o755)
+    for suffix in ("service", "timer"):
+        name = f"{ECHOLINK_WATCHDOG}.{suffix}"
+        atomic_bytes(units / name, (ops / name).read_bytes(), 0o644)
+    run(["systemctl", "daemon-reload"], check=True, timeout=30)
+    run(["systemctl", "enable", "--now", f"{ECHOLINK_WATCHDOG}.timer"], check=True, timeout=30)
+    return True
 
 
 def profile_json(profile) -> str:
@@ -1225,6 +1246,11 @@ WantedBy=timers.target
             print("Updated the EchoLink identity service: " + ", ".join(replaced))
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"EchoLink identity service was not updated: {exc}", file=sys.stderr)
+    try:
+        if install_echolink_watchdog(HERE):
+            print("EchoLink identity watchdog installed")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"EchoLink identity watchdog was not installed: {exc}", file=sys.stderr)
 
 
 def main() -> int:
