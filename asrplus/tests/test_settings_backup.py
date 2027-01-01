@@ -212,5 +212,18 @@ class SettingsBackupTest(unittest.TestCase):
             backup.unpack(raw, "x")
 
 
+class IsolatedModeImportTests(unittest.TestCase):
+    def test_sibling_restore_module_imports_under_python_dash_I(self):
+        """The timer and the documented diagnostics run `python3 -I`, which drops the script's
+        own folder from sys.path. verify/restore must still find asrplus_settings_restore."""
+        import subprocess
+        code = ("import importlib.util as u,sys;"
+                "s=u.spec_from_file_location('m',sys.argv[1]);m=u.module_from_spec(s);s.loader.exec_module(m);"
+                "import asrplus_settings_restore;print('ok')")
+        out = subprocess.run([sys.executable, "-I", "-c", code, str(BASE / "common/asrplus_settings_backup.py")],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "ok"), out.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

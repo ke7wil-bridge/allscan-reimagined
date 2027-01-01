@@ -101,8 +101,9 @@ def verify_latest(manager) -> dict:
 
 def _safe_target(root: Path, name: str) -> Path:
     path = root / name
-    probe = root
-    for part in Path(name).parts[:-1]:
+    base, prefix = root.base_for(name) if hasattr(root, "base_for") else (root, Path("."))
+    probe = base
+    for part in (Path(name).relative_to(prefix) if prefix != Path(".") else Path(name)).parts[:-1]:
         probe = probe / part
         try:
             info = probe.lstat()
