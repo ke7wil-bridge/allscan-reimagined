@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch the 641890 EchoLink identity service
+
+[Timer]
+OnBootSec=2min
+OnActiveSec=30s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

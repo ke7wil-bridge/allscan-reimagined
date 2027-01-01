@@ -54,7 +54,7 @@ class Installer(unittest.TestCase):
         updater.active_jobs.return_value=False;m.require_idle_updater(updater)
     def test_boot_enabled_guard(self):
         from unittest.mock import patch
-        import subprocess
+        import subprocess,sys
         for state in ('enabled','enabled-runtime','linked','masked','disabled','static',''):
             with patch.object(m.os.path,'lexists',return_value=False),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive', ''),subprocess.CompletedProcess([],0,state,''),subprocess.CompletedProcess([],0,'','')]) as run:
                 if state in ('disabled','static',''):
@@ -65,7 +65,7 @@ class Installer(unittest.TestCase):
                     self.assertEqual(run.call_count,2)
     def test_dangling_boot_link_refused(self):
         from unittest.mock import patch
-        import subprocess
+        import subprocess,sys
         with patch.object(m.os.path,'lexists',side_effect=[False,False,True]),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive',''),subprocess.CompletedProcess([],0,'disabled','')]):
             with self.assertRaises(RuntimeError):m.guard()
     def test_managed_logging_marker_blocks_removal(self):
@@ -166,4 +166,40 @@ class HostRefresh(unittest.TestCase):
         target.write_text(m.FILES[0]);target.chmod(0o666)
         with self.assertRaisesRegex(RuntimeError,'unsafe'):self.refresh()
         self.assertEqual(self.calls,[]);self.assertEqual((self.dest/m.FILES[3]).read_text(),m.FILES[3])
+class Watchdog(unittest.TestCase):
+    """A failed service comes back; one stopped on purpose stays stopped."""
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
+        bin=self.root/'bin';bin.mkdir()
+        (bin/'systemctl').write_text('#!/bin/sh\ncase "$1 $3" in "show --property=ActiveState") cat "$T/state";; is-enabled*) cat "$T/enabled";; *) echo "$1" >>"$T/calls";; esac\n')
+        (bin/'docker').write_text('#!/bin/sh\nexit 0\n')
+        for f in bin.iterdir():f.chmod(0o755)
+        self.flag=self.root/'echolink-docker-service-641890-enabled';self.retry=self.root/'echolink-docker-service-641890-retry'
+    def run_watchdog(self,state,enabled='enabled',hold=False):
+        import subprocess,sys
+        (self.root/'state').write_text(state+'\n');(self.root/'enabled').write_text(enabled+'\n');(self.root/'calls').write_text('')
+        env={'PATH':f'{self.root}/bin:/usr/bin:/bin','T':str(self.root),'ASR_ECHOLINK_DIR':str(self.root),'ASR_ECHOLINK_HOLD':str(self.root/('state' if hold else 'nohold'))}
+        subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('asr-echolink-docker-watchdog.py'))],env=env,check=True,capture_output=True,timeout=30)
+        return (self.root/'calls').read_text().split()
+    def test_failed_service_is_armed_and_started(self):
+        self.assertEqual(self.run_watchdog('failed'),['reset-failed','start']);self.assertEqual(self.flag.read_text(),'1\n')
+    def test_intentional_stop_is_left_alone(self):
+        self.assertEqual(self.run_watchdog('inactive'),[]);self.assertFalse(self.flag.exists())
+    def test_failure_is_remembered_across_a_reboot_until_running(self):
+        self.run_watchdog('failed');self.assertEqual(self.run_watchdog('inactive'),['reset-failed','start'])
+        self.assertEqual(self.run_watchdog('active'),[]);self.assertFalse(self.retry.exists())
+        self.assertEqual(self.run_watchdog('inactive'),[])
+    def test_disabled_or_held_service_is_not_started(self):
+        self.assertEqual(self.run_watchdog('failed',enabled='disabled'),[]);self.assertEqual(self.run_watchdog('failed',hold=True),[])
+        self.assertFalse(self.flag.exists())
+    def test_host_install_adds_the_watchdog_only_beside_the_service(self):
+        from unittest.mock import patch,Mock
+        hs=importlib.util.spec_from_file_location('host_install',Path(__file__).with_name('asr-container-host-install.py'));h=importlib.util.module_from_spec(hs);hs.loader.exec_module(h)
+        def write(path,content,mode):path.write_bytes(content);path.chmod(mode)
+        run=Mock();units=self.root/'units';units.mkdir();source=Path(__file__).resolve().parent
+        with patch.object(h,'atomic_bytes',write):
+            self.assertFalse(h.install_echolink_watchdog(source,self.root/'absent',self.root/'dest',units,run));run.assert_not_called()
+            self.assertTrue(h.install_echolink_watchdog(source,self.root,self.root/'dest',units,run))
+        self.assertEqual(sorted(p.name for p in units.iterdir()),[h.ECHOLINK_WATCHDOG+'.service',h.ECHOLINK_WATCHDOG+'.timer'])
+        self.assertTrue((self.root/'dest'/h.ECHOLINK_WATCHDOG_SCRIPT).exists());self.assertEqual(run.call_args.args[0][1],'enable')
 if __name__=='__main__':unittest.main()
