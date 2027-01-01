@@ -54,7 +54,7 @@ class Installer(unittest.TestCase):
         updater.active_jobs.return_value=False;m.require_idle_updater(updater)
     def test_boot_enabled_guard(self):
         from unittest.mock import patch
-        import subprocess
+        import subprocess,sys
         for state in ('enabled','enabled-runtime','linked','masked','disabled','static',''):
             with patch.object(m.os.path,'lexists',return_value=False),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive', ''),subprocess.CompletedProcess([],0,state,''),subprocess.CompletedProcess([],0,'','')]) as run:
                 if state in ('disabled','static',''):
@@ -65,7 +65,7 @@ class Installer(unittest.TestCase):
                     self.assertEqual(run.call_count,2)
     def test_dangling_boot_link_refused(self):
         from unittest.mock import patch
-        import subprocess
+        import subprocess,sys
         with patch.object(m.os.path,'lexists',side_effect=[False,False,True]),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive',''),subprocess.CompletedProcess([],0,'disabled','')]):
             with self.assertRaises(RuntimeError):m.guard()
     def test_managed_logging_marker_blocks_removal(self):
@@ -176,10 +176,10 @@ class Watchdog(unittest.TestCase):
         for f in bin.iterdir():f.chmod(0o755)
         self.flag=self.root/'echolink-docker-service-641890-enabled';self.retry=self.root/'echolink-docker-service-641890-retry'
     def run_watchdog(self,state,enabled='enabled',hold=False):
-        import subprocess
+        import subprocess,sys
         (self.root/'state').write_text(state+'\n');(self.root/'enabled').write_text(enabled+'\n');(self.root/'calls').write_text('')
         env={'PATH':f'{self.root}/bin:/usr/bin:/bin','T':str(self.root),'ASR_ECHOLINK_DIR':str(self.root),'ASR_ECHOLINK_HOLD':str(self.root/('state' if hold else 'nohold'))}
-        subprocess.run(['/bin/sh',str(Path(__file__).with_name('asr-echolink-docker-watchdog.sh'))],env=env,check=True,capture_output=True,timeout=30)
+        subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('asr-echolink-docker-watchdog.py'))],env=env,check=True,capture_output=True,timeout=30)
         return (self.root/'calls').read_text().split()
     def test_failed_service_is_armed_and_started(self):
         self.assertEqual(self.run_watchdog('failed'),['reset-failed','start']);self.assertEqual(self.flag.read_text(),'1\n')

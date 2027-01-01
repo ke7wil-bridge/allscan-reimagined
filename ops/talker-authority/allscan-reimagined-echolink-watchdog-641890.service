@@ -3,5 +3,5 @@ Description=Restart the 641890 EchoLink identity service after a failure
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh /usr/local/libexec/asr-echolink-watchdog-641890/asr-echolink-docker-watchdog.sh
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/asr-echolink-watchdog-641890/asr-echolink-docker-watchdog.py
 TimeoutStartSec=60s

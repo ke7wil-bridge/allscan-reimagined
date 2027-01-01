@@ -31,7 +31,7 @@ ECHOLINK_SERVICE_UNIT = "allscan-reimagined-echolink-docker-641890.service"
 ECHOLINK_SERVICE_DEST = Path("/usr/local/libexec/asr-echolink-docker-641890")
 ECHOLINK_WATCHDOG = "allscan-reimagined-echolink-watchdog-641890"
 ECHOLINK_WATCHDOG_DEST = Path("/usr/local/libexec/asr-echolink-watchdog-641890")
-ECHOLINK_WATCHDOG_SCRIPT = "asr-echolink-docker-watchdog.sh"
+ECHOLINK_WATCHDOG_SCRIPT = "asr-echolink-docker-watchdog.py"
 ECHOLINK_SERVICE_FILES = (
     "asr-echolink-session-identity.py", "asr-echolink-docker-transport.py",
     "asr-echolink-docker-feed-writer.py", "asr-echolink-docker-service.py",
