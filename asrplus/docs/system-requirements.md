@@ -14,8 +14,10 @@ disconnect and exemptions. The capacity limit needs one restart of the node's
 Asterisk container when it is turned on and one when it is turned off (about
 a minute each; calls on that node drop; the master's "Restart now" button asks
 first), and a Compose-managed container whose ASL3 release ASRPlus ships a
-module for. Not yet on Docker: being a master, the ASRPlus page, EchoLink
-logging, backups, bridge controls and the live feed. A plain install on a Docker
+module for. Automatic settings backups, the test-restore check and Restore settings also work there: the node
+reads and restores the Asterisk and ASR settings folders named in ASR's own Docker profile, keeps its
+key on the node, and its archives are interchangeable with a native node's. Not yet on Docker: being a
+master, the ASRPlus page, EchoLink logging, full (Restic) backups, bridge controls and the live talker feed. A plain install on a Docker
 node still refuses and changes nothing.
 
 These baselines come from read-only measurements of a five-node master, an

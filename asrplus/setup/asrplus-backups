@@ -28,7 +28,7 @@ from asrplus_command_integrity import IntegrityError, load_central_hub
 
 
 def local_manager(env, enabled=False):
-    return backup.Backup(env.root, env.path(str(backup.STATE)), env.path(str(backup.STATUS)),
+    return backup.Backup(backup.node_root(env.root), env.path(str(backup.STATE)), env.path(str(backup.STATUS)),
                          backup.load_asr_crypto() if enabled else None)
 
 
