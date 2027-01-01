@@ -122,6 +122,39 @@ or disconnect a bridge, or kick a listed bridge client. The choice travels in
 the join and approval codes and is checked on both nodes; joining again
 without the option turns it off.
 
+#### Joining from the web pages
+
+The same steps work from the browser, with no terminal. All of it needs an ASR
+administrator account.
+
+1. On the new node open ASRPlus. A node that is not set up opens **Join a
+   network**. Enter its node number and address, tick the bridge-control box only
+   if the master should be allowed to control its bridges, and choose **Make my
+   join code**. The page shows the code and a fingerprint.
+2. On the master open **Nodes** and paste the code under **Add a node**. It
+   waits under **Waiting for your approval** with the same fingerprint.
+3. Choose **Approve**. The box shows the node, its address and its fingerprint
+   in groups of four. Tick "The new node shows this same fingerprint" only after
+   you have read it on the new node's page. The approval code then appears once,
+   with the master's own fingerprint beside it.
+4. Paste the approval code into step 2 on the new node and choose **Check this
+   code**. It shows the network name, the master's node number and the master's
+   fingerprint, and changes nothing yet. Tick "The master shows this same
+   fingerprint" and choose **Finish joining**. The code must arrive within one
+   hour.
+
+If a join code names a node that is already on the network, the waiting request
+says it replaces that node. A node the master has removed can leave from its own
+Join page with **Leave this network** (the same as `sudo asrplus off --yes`). If the station limit is installed on that node, the page says so and asks first: leaving then also turns the limit off and restarts Asterisk, and it is refused while a station is connected. The **Approve** dialog on the master says when the new node will get the station limit too (it starts after that node's Asterisk restarts). **Remove** stays disabled until the node number is typed.
+If a code is refused as expired and you know it is new, check the date and time
+on the node.
+
+A join code works once and lasts one hour; an expired, used or damaged code is
+refused with a plain reason. Remote bridge control stays off unless the new
+node ticked the box. **Remove** on the Nodes page asks you to type the node
+number. Every approve, dismiss, remove and join step is written to the activity
+log (Reports) with who did it; codes are never logged or stored.
+
 Approving the same member again rotates its command key. Removing a member
 revokes its master-side key and status.
 
