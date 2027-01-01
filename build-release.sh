@@ -562,6 +562,7 @@ done
 mkdir -p "$STAGE/payload/ops/talker-authority"
 install -m 644 ops/talker-authority/allscan-reimagined-echolink-session.service "$STAGE/payload/ops/talker-authority/"
 install -m 644 ops/talker-authority/allscan-reimagined-echolink-docker-641890.service "$STAGE/payload/ops/talker-authority/"
+install -m 644 ops/talker-authority/allscan-reimagined-echolink-watchdog-641890.service ops/talker-authority/allscan-reimagined-echolink-watchdog-641890.timer "$STAGE/payload/ops/talker-authority/"
 mkdir -p "$STAGE/payload/ops/native-udp-admin"
 install -m 644 ops/native-udp-admin/allscan-reimagined-native-admin@.service "$STAGE/payload/ops/native-udp-admin/allscan-reimagined-native-admin@.service"
 # RadioID refresh is operator opt-in. Package tooling only; never install or enable it here.
@@ -632,7 +633,7 @@ install -m 755 scripts/asr-startup-bridge-summary.py "$STAGE/payload/scripts/asr
 install -m 755 scripts/asr-settings-bridge-self-test.php "$STAGE/payload/scripts/asr-settings-bridge-self-test.php"
 install -m 755 scripts/asr-bridge-status-privacy-self-test.php "$STAGE/payload/scripts/asr-bridge-status-privacy-self-test.php"
 install -m 755 scripts/asr-echolink-self-test.php "$STAGE/payload/scripts/asr-echolink-self-test.php"
-for session_script in asr-echolink-session-identity.py asr-echolink-session-self-test.py asr-echolink-session-self-test.php asr-echolink-docker-transport.py asr-echolink-docker-feed-writer.py asr-echolink-docker-transport-self-test.py asr-echolink-docker-feed-self-test.py asr-echolink-docker-service.py asr-echolink-docker-service-self-test.py asr-echolink-docker-service-install.py asr-echolink-docker-service-install-self-test.py; do
+for session_script in asr-echolink-session-identity.py asr-echolink-session-self-test.py asr-echolink-session-self-test.php asr-echolink-docker-transport.py asr-echolink-docker-feed-writer.py asr-echolink-docker-transport-self-test.py asr-echolink-docker-feed-self-test.py asr-echolink-docker-service.py asr-echolink-docker-service-self-test.py asr-echolink-docker-service-install.py asr-echolink-docker-service-install-self-test.py asr-echolink-docker-watchdog.py; do
   install -m 755 "scripts/$session_script" "$STAGE/payload/scripts/$session_script"
 done
 install -m 755 scripts/asr-talker-identity-self-test.php "$STAGE/payload/scripts/asr-talker-identity-self-test.php"
