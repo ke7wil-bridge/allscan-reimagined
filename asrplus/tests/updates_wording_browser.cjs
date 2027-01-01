@@ -1,6 +1,6 @@
 // Browser check of two wordings on the Update all nodes page: a node a finished, cancelled or stopped run never
 // reached says "Not started" (not "Waiting for its turn"), and "What happened" speaks plainly (node names, no ids).
-// Run: node asrplus/tests/updates_wording_browser.cjs [outdir]   (PLAYWRIGHT_FROM=<checkout with node_modules>/)
+// Run: node asrplus/tests/updates_wording_browser.cjs [name]   (screenshots go to <temp>/asrplus-shots/<name>; PLAYWRIGHT_FROM=<checkout with node_modules>/)
 const { createRequire } = require('module')
 const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || __filename)('playwright')
 const { spawn } = require('child_process'); const fs = require('fs'); const os = require('os'); const path = require('path'); const net = require('net'); const assert = require('assert')

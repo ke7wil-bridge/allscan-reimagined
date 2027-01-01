@@ -1,6 +1,6 @@
 // Browser check of the per-node "Update now" and "Roll back" buttons on the Update all nodes page, with fixtures in the
 // contract's shape (nodes[].updateNow {available, reason}, nodes[].rollback {available, version, reason}, run.kind).
-// Run: node asrplus/tests/updates_actions_browser.cjs [outdir]   (PLAYWRIGHT_FROM=<checkout with node_modules>/)
+// Run: node asrplus/tests/updates_actions_browser.cjs [name]   (screenshots go to <temp>/asrplus-shots/<name>; PLAYWRIGHT_FROM=<checkout with node_modules>/)
 const { createRequire } = require('module')
 const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || __filename)('playwright')
 const { spawn } = require('child_process'); const fs = require('fs'); const os = require('os'); const path = require('path'); const net = require('net'); const assert = require('assert')

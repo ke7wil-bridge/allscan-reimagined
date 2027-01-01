@@ -5,12 +5,12 @@ const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || __filename)('p
 const web = path.resolve(__dirname, '..', 'web'); const stub = path.resolve(__dirname, 'test_web_stub_asr.php')
 const free = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) }) })
 
-// Screenshot folder named on the command line: only under the home or temp folder.
+// Screenshot folder named on the command line, always made inside <temp>/asrplus-shots/.
 function outputFolder (named) {
   if (!named) return ''
-  const folder = path.resolve(named)
-  if (![os.homedir(), os.tmpdir()].some(base => folder.startsWith(path.resolve(base) + path.sep))) throw new Error('The output folder must be under the home or temp folder.')
+  const folder = path.join(os.tmpdir(), 'asrplus-shots', path.basename(named))
   fs.mkdirSync(folder, { recursive: true })
+  console.log('screenshots: ' + folder)
   return folder
 }
 
