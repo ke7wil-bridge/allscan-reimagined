@@ -63,7 +63,7 @@ PUBLIC_FILES = {
     "asr-echolink-docker-feed-writer.py":
         "2743860d485512a5799d8847ad627ff31add870e2bad8c9849f93e81a1b83fba",
     "asr-echolink-docker-service.py":
-        "24405300213c7770c19f48870989f2983c82527ce4fba0f0155484f50122188a",
+        "d9dcefbdcf9f0ef0f26c25b829b576fb17f0813f50fea803bc5ad89924722dd4",
     "allscan-reimagined-echolink-docker-641890.service":
         "474c8e54b9d47ad082ecc88c4c50fb69b0ba4c5d4c1f84842ece980c7daca503",
 }
