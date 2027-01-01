@@ -485,11 +485,15 @@ def parse_profile(value: dict) -> tuple[str, str, Path]:
             or not isinstance(asterisk, str) or not CONTAINER_RE.fullmatch(asterisk)
             or web == asterisk):
         raise RuntimeUnavailable("ASR's Docker profile does not name two valid containers.")
-    raw = value.get("asrConfig")
+    return web, asterisk, host_folder(value.get("asrConfig"))
+
+
+def host_folder(raw: object) -> Path:
+    """A settings folder named in ASR's Docker profile, refused unless it is a plain deep path."""
     if (not isinstance(raw, str) or not HOST_PATH_RE.fullmatch(raw)
             or ".." in Path(raw).parts or len(Path(raw).parts) < 3):
         raise RuntimeUnavailable("ASR's Docker profile has an invalid settings folder.")
-    return web, asterisk, Path(raw)
+    return Path(raw)
 
 
 def docker_profile(profile: Path = PROFILE, owner: int = 0) -> tuple[str, str, Path]:

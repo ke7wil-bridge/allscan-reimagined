@@ -257,12 +257,13 @@ def node_root(root=Path("/")):
         return root
     profile = asrplus_runtime._safe_root_file(asrplus_runtime.PROFILE, 0)
     _web, _asterisk, config = asrplus_runtime.parse_profile(profile)
-    folder = profile.get("asteriskConfig")
-    if (not isinstance(folder, str) or not folder.startswith("/") or ".." in Path(folder).parts
-            or len(Path(folder).parts) < 3 or Path(folder).is_symlink() or not Path(folder).is_dir()
-            or config.is_symlink() or not config.is_dir()):
+    try:
+        folder = asrplus_runtime.host_folder(profile.get("asteriskConfig"))
+    except asrplus_runtime.RuntimeUnavailable as error:
+        raise ValueError("ASR's Docker profile has no usable settings folders") from error
+    if folder.is_symlink() or not folder.is_dir() or config.is_symlink() or not config.is_dir():
         raise ValueError("ASR's Docker profile has no usable settings folders")
-    return MappedRoot({"etc/asterisk": Path(folder), "etc/allscan-reimagined": config}, root)
+    return MappedRoot({"etc/asterisk": folder, "etc/allscan-reimagined": config}, root)
 
 
 def collect(root, require_complete=True):
