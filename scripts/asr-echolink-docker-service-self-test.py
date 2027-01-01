@@ -405,4 +405,42 @@ class Service(unittest.TestCase):
     def test_not_ready_after_restart_fails_closed(self):
         with patch.object(m,'await_managed_ready',side_effect=[True,RuntimeError('not ready')]),patch.object(m,'run',side_effect=RuntimeError('lost')),patch.object(m,'asterisk_generation',side_effect=[(('a','1'),True),(('a','1'),False)]),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m.transport,'invalidate_feed'):
             with self.assertRaisesRegex(RuntimeError,'not ready'):m.run_managed(lambda:False,lambda:True)
+    def _outage(self,effects,clock_step=1):
+        clock=iter(range(0,10**9,clock_step))
+        with patch.object(m,'await_managed_ready',return_value=True),patch.object(m,'run',side_effect=effects) as run,patch.object(m,'asterisk_generation',return_value=(('a','1'),True)),patch.object(m,'restart_observed',return_value=False),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'cleanup_managed_logging') as clean,patch.object(m.transport,'invalidate_feed'),patch.object(m,'pause') as wait,patch.object(m.time,'monotonic',side_effect=lambda:next(clock)):
+            m.run_managed(lambda:False,lambda:True)
+        return run,wait,clean
+    def test_unreadable_probes_pause_and_retry(self):
+        timeout=m.transport.subprocess.TimeoutExpired(['docker'],3)
+        run,wait,clean=self._outage([m.LoggerStatusUnavailable('slow'),timeout,m.MaintenanceProbeUnavailable('slow'),None])
+        self.assertEqual(run.call_count,4)
+        self.assertEqual([call.args[0] for call in wait.call_args_list],[1,2,4])
+        self.assertEqual(clean.call_count,1)
+    def test_outage_past_limit_fails_closed(self):
+        with self.assertRaises(m.LoggerStatusUnavailable):
+            self._outage([m.LoggerStatusUnavailable('down')]*50,clock_step=100)
+    def test_permission_failure_is_never_retried(self):
+        with self.assertRaises(PermissionError):self._outage([PermissionError('untrusted'),None])
+    def test_publication_ends_the_outage(self):
+        calls=[]
+        def run(stop,enabled,managed,on_publish):
+            calls.append(1)
+            if len(calls)>40: return
+            on_publish(); raise m.LoggerStatusUnavailable('slow')
+        _,wait,_=self._outage(run,clock_step=100)
+        self.assertEqual({call.args[0] for call in wait.call_args_list},{1})
+    def test_prepare_treats_unproven_expected_logger_as_transient(self):
+        row=[m.MANAGED_LOGGER_PATH[:35],b'File',b'default',b'Enabled',b'-',b'DEBUG']
+        for rows,error in (([row],m.LoggerStatusUnavailable),([row,row],RuntimeError)):
+            with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'ast_cli',return_value=b'Debug level: 0'),patch.object(m,'logging_ready',return_value=False),patch.object(m,'logger_matches',return_value=rows):
+                with self.assertRaises(error) as caught:m.prepare_managed_logging()
+            self.assertEqual(m.transient(caught.exception),error is m.LoggerStatusUnavailable)
+    def test_logger_probe_finds_only_the_exact_open_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            log=Path(d)/'log';log.touch();log.chmod(0o640);fds=Path(d)/'fd';fds.mkdir()
+            probe=m.LOGGER_PROBE.replace(m.LOGGER_PATH.decode(),str(log)).replace('/proc/1/fd',str(fds)).replace('test "$(cat /proc/1/comm)" = asterisk','true').replace('= 0:640',f'= {os.getuid()}:640')
+            def check():return m.transport.subprocess.run(['/bin/sh','-ec',probe],capture_output=True,timeout=10)
+            self.assertEqual(check().returncode,1)
+            (fds/'3').symlink_to(log)
+            self.assertEqual(check().stdout,b'EXACT_OPEN_LOG\n')
 if __name__=='__main__':unittest.main()
