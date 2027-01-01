@@ -28,7 +28,7 @@ if ($ok): ?>
       <h3>Approval code</h3>
       <p class="muted">Copy this to the new node now. It is shown only once and works for one hour. The new node will ask you to check that its master fingerprint is this one:</p>
       <p><code id="approval-fp"></code></p>
-      <textarea id="approval-code" rows="3" readonly spellcheck="false"></textarea>
+      <textarea id="approval-code" aria-label="Approval code" rows="3" readonly spellcheck="false"></textarea>
       <div class="updates-row"><button id="approval-copy" type="button">Copy</button> <button id="approval-hide" type="button">I copied it, hide it</button></div>
     </div>
   </section>

@@ -21,7 +21,7 @@ if ($ok): ?>
     <div id="join-code-box" hidden>
       <h3>Your join code</h3>
       <p class="muted">Give this to the network's administrator. It works once and lasts one hour.</p>
-      <textarea id="j-code" rows="3" readonly spellcheck="false"></textarea>
+      <textarea id="j-code" aria-label="Your join code" rows="3" readonly spellcheck="false"></textarea>
       <p>Fingerprint (the administrator must see this same line before approving): <code id="j-fingerprint"></code></p>
       <p id="j-bridge-note" class="muted"></p>
     </div>
