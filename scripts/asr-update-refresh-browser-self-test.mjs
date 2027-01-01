@@ -72,14 +72,14 @@ try {
     await page.getByText('Undoing the update…',{exact:true}).waitFor()
     await page.getByText('Undo: restoring the previous version',{exact:true}).waitFor()
     assert.match(await page.locator('.asr-update-steps li.is-stopped').innerText(),/Install/)
-    await page.getByText('Keep this window open until the update finishes.',{exact:true}).waitFor()
+    await page.getByText('Updating, don’t refresh. Keep this window open; it reloads itself when done.',{exact:true}).waitFor()
     assert.equal(await refresh.count(),0,'refresh appeared during restoration')
     // Active updates must keep the progress dialog visible.
     const dialog = page.getByRole('dialog',{name:'Update ASR'})
     const close = page.getByRole('button',{name:'Close Update ASR'})
     assert.equal(await close.count(),0,'close control visible during update')
     assert.ok(await page.getByRole('tab',{name:'What’s New'}).isDisabled())
-    const warning = dialog.getByText('Keep this window open until the update finishes.',{exact:true})
+    const warning = dialog.getByText('Updating, don’t refresh. Keep this window open; it reloads itself when done.',{exact:true})
     assert.equal(await warning.evaluate(el => getComputedStyle(el).color),'rgb(255, 146, 146)')
     assert.ok(await warning.evaluate(el => parseFloat(getComputedStyle(el).fontSize) > parseFloat(getComputedStyle(el.parentElement).fontSize)))
     await dialog.getByText(/shows the result when it is confirmed/).waitFor()
@@ -91,6 +91,16 @@ try {
     await new Promise(resolve => setTimeout(resolve,2800))
     assert.ok(polls > previousPolls,'polling stopped during update')
     assert.equal(await refresh.count(),0)
+    // The web server restarts mid-update. A tab switch then must keep the
+    // update screen, not swap it for the blank sign-in check.
+    let authFailures = 0
+    await context.route('**/asr-api.php?action=auth-status*', route => { authFailures++; return route.abort('connectionrefused') })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await new Promise(resolve => setTimeout(resolve,1500))
+    assert.ok(authFailures > 0,'outage was not exercised')
+    assert.ok(await dialog.isVisible(),'update screen lost while the server was restarting')
+    assert.equal(await page.getByText('Verifying dashboard access…').count(),0)
+    await context.unroute('**/asr-api.php?action=auth-status*')
     // A real reload with an unreachable status endpoint must retain the guard
     // even before the first successful status response.
     unavailable = true
@@ -109,7 +119,7 @@ try {
       const success = page.getByText('Update Successful',{exact:true})
       await success.waitFor()
       assert.equal(await success.evaluate(el => getComputedStyle(el).color),'rgb(134, 239, 172)')
-      await page.getByText(/It is safe to close this window/).waitFor()
+      await page.getByText('This page reloads by itself in a few seconds.').waitFor()
       await page.getByRole('button',{name:'Reload ASR',exact:true}).waitFor()
       assert.equal(await bar.getAttribute('aria-valuenow'),'100')
       await page.getByText('All steps done',{exact:true}).waitFor()
@@ -124,7 +134,11 @@ try {
     await close.waitFor()
     assert.equal(await warning.count(),0,'active warning remains after terminal outcome')
     assert.equal(await page.evaluate(() => localStorage.getItem('asrUpdateJobId.v1')),null)
-    await close.click()
+    if(outcome === 'complete') {
+      await page.waitForEvent('load',{timeout:15_000})
+    } else {
+      await close.click()
+    }
     assert.equal(await dialog.count(),0,'terminal dialog did not close')
     await context.unrouteAll({behavior:'wait'})
     await context.close()

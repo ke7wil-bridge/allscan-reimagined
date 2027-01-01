@@ -11,10 +11,12 @@ SOCKET = "/run/allscan-reimagined-host/bridge-setup.sock"
 COMMANDS = {
     "m17-plan", "m17-install", "p25-plan", "p25-install",
     "nxdn-plan", "nxdn-install", "ysf-plan", "ysf-install",
-    "dstar-plan", "dstar-install", "ambe-sticks",
+    "dstar-plan", "dstar-install", "ambe-sticks", "endpoint-inventory",
     "dmr-plan", "dmr-install", "dmr-diagnose",
     "dmr-security-update",
     "net-bridge-plan", "net-bridge-install", "net-bridge-reset",
+    "bridge-renumber-plan", "bridge-renumber",
+    "zello-plan", "zello-install", "zello-retire-plan", "zello-retire",
 }
 MAX_REQUEST = 256 * 1024
 MAX_RESPONSE = 1024 * 1024

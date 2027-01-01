@@ -36,8 +36,8 @@ const STAGE_DETAILS: Record<string, string> = {
 
 function ActiveUpdateNotice() {
   return <>
-    <p className="asr-update-warning">Keep this window open until the update finishes.</p>
-    <p>This usually takes a few minutes. Don’t refresh the page or restart the node. If the page loses its connection while services restart, it reconnects on its own and shows the result when it is confirmed.</p>
+    <p className="asr-update-warning">Updating, don’t refresh. Keep this window open; it reloads itself when done.</p>
+    <p>This usually takes a few minutes. Don’t restart the node. If the page loses its connection while services restart, it reconnects on its own and shows the result when it is confirmed.</p>
   </>
 }
 
@@ -99,6 +99,14 @@ export default function UpdateAsrDialog({
     return () => { cancelled = true }
   }, [jobId, onChecked])
 
+  const finished = !running && job?.state === 'complete'
+  useEffect(() => {
+    if (!finished) return
+    // Long enough to read the result, then load the new interface.
+    const timer = window.setTimeout(() => window.location.reload(), 5_000)
+    return () => window.clearTimeout(timer)
+  }, [finished])
+
   const run = async (request: () => Promise<void>) => {
     setBusy(true)
     setError('')
@@ -156,7 +164,7 @@ export default function UpdateAsrDialog({
             </aside>
             <aside className="asr-whats-new-callout asr-feedback-callout" aria-label="Report issues, ideas, or feedback">
               <h4>🐞 Report Issues, Ideas, or Feedback</h4>
-              <p>This is RC.1, so there may still be bugs. Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+              <p>This is RC.1.1, so there may still be bugs. Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
             </aside>
             <aside className="asr-whats-new-callout asr-asrplus-callout" aria-label="ASR Plus is coming">
               <h4>📡 Stay Tuned for ASR Plus</h4>
@@ -199,7 +207,7 @@ export default function UpdateAsrDialog({
           {running ? <ActiveUpdateNotice /> : null}
           {job.state === 'complete' && !running ? <>
             <p>{job.rollback ? `ASR went back to ${job.rollback.toVersion}. Your settings from before the last update were restored; a copy of the newer settings was kept.` : job.availableVersion ? `ASR ${job.availableVersion} was installed successfully.` : 'ASR reported a successful installation.'}</p>
-            <p>It is safe to close this window. Select Reload ASR to load the updated interface.</p>
+            <p>This page reloads by itself in a few seconds.</p>
             <button type="button" onClick={() => window.location.reload()}>Reload ASR</button>
           </> : null}
           {job.state === 'failed' && !running ? <>

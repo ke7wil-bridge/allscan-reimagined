@@ -272,7 +272,10 @@ class Service(unittest.TestCase):
         thread.start()
         for _ in range(100):
             if mine.exists():
-                break
+                mode = mine.stat().st_mode & 0o777
+                self.assertEqual(mode & 0o002, 0, "others may never connect, not even while it starts")
+                if mode == 0o660:  # the service sets this just after it creates the socket
+                    break
             time.sleep(0.02)
         self.assertEqual(mine.stat().st_mode & 0o777, 0o660)
         other = Path(self.temp.name) / "other.sock"
@@ -291,10 +294,18 @@ class Service(unittest.TestCase):
             time.sleep(0.02)
 
         def ask(raw: bytes) -> dict:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
-                sock.connect(str(path))
-                sock.sendall(raw)
-                return json.loads(sock.recv(4096))
+            # The socket file appears at bind(), a moment before listen(); retry until it accepts.
+            for attempt in range(100):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+                    try:
+                        sock.connect(str(path))
+                    except (ConnectionRefusedError, FileNotFoundError):
+                        if attempt == 99:
+                            raise
+                        time.sleep(0.02)
+                        continue
+                    sock.sendall(raw)
+                    return json.loads(sock.recv(4096))
 
         request = {"channel_id": "c9", "identity": "2001", "identity_verified": True, "ingress": "native",
                    "operation": "reserve", "runtime_generation": "g1", "token": "t9"}

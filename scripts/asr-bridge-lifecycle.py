@@ -76,6 +76,32 @@ def sha256_path(path: Path) -> str:
     return digest.hexdigest()
 
 
+SHIPPED_DMR_PROXY = Path("/usr/local/libexec/allscan-reimagined/asr-tgif-dmr-proxy.py")
+
+
+def shipped_proxy_checksum() -> str:
+    """Checksum of the proxy ASR currently ships (root-owned), or ''."""
+    try:
+        details = SHIPPED_DMR_PROXY.lstat()
+        if not stat.S_ISREG(details.st_mode) or details.st_uid not in (0, os.geteuid()) or details.st_mode & 0o022:
+            return ""
+        return sha256_path(SHIPPED_DMR_PROXY)
+    except OSError:
+        return ""
+
+
+def owned_checksum_matches(path: Path, checksum: str) -> bool:
+    """The registered checksum, or - for the DMR proxy only - the shipped proxy.
+
+    An ASR update refreshes the proxy copy inside every existing DMR bridge
+    (asr-reapply.sh) without rewriting the ownership record, so an older bridge
+    would otherwise never be removable: ASR itself wrote that newer file."""
+    actual = sha256_path(path)
+    if actual == checksum:
+        return True
+    return path.name == "asr-tgif-dmr-proxy.py" and actual == shipped_proxy_checksum() != ""
+
+
 def manifest_digest(manifest: dict[str, Any]) -> str:
     encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -571,7 +597,7 @@ def exact_file_remove(
     if path.is_symlink() or not path.is_file():
         errors.append(f"{label} is no longer a safe regular file: {path}")
         return
-    if sha256_path(path) != checksum:
+    if not owned_checksum_matches(path, checksum):
         errors.append(f"{label} changed after registration and was preserved: {path}")
         return
     if required_marker:
@@ -587,7 +613,7 @@ def exact_file_remove(
 
 
 def exact_file_is_owned(path: Path, checksum: str, required_marker: str = "") -> bool:
-    if path.is_symlink() or not path.is_file() or sha256_path(path) != checksum:
+    if path.is_symlink() or not path.is_file() or not owned_checksum_matches(path, checksum):
         return False
     if not required_marker:
         return True
@@ -765,9 +791,10 @@ def cleanup_manifest(
             config = read_json_regular(root_map.path(CONFIG_PATH))
             rows = config.get("bridges")
             selected = selected_net_rows(config, bridge_id)
-            if not selected:
+            if not selected and any(isinstance(r, dict) and (str(r.get("node")) == "1999" or r.get("cardType") in
+                    {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"}) for r in rows):
                 raise LifecycleError("Select and verify another Net mode before removing the DMR reservation.")
-            if len(selected)!=1 or any(isinstance(r,dict) and r.get("id")==bridge_id for r in rows):
+            if len(selected)>1 or any(isinstance(r,dict) and r.get("id")==bridge_id for r in rows):
                 raise LifecycleError("The shared Net doorway selection is ambiguous or DMR is still configured.")
             path = root_map.path(RPT_PATH)
             if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o002:
@@ -1117,6 +1144,9 @@ PLAIN_DMR_RETIREMENT_ERRORS = {
     "managed DMR runtime is not ready":
         "Its DMR connection software is not running, so ASR cannot confirm TGIF is disconnected. "
         "Repair or restart the bridge, then remove it again.",
+    "Other Net Bridge modes share this bridge, so ASR cannot remove DMR on its own.":
+        "It is the active Net Bridge network and other Net networks are still saved. "
+        "Switch the Net Bridge to another network first, or remove all the Net networks together.",
     "DMR is not the selected Unified Net Bridge owner":
         "DMR is not the active Net Bridge mode. Switch the Net Bridge to DMR, then remove it again.",
     "Asterisk node 1999 does not own the unified DMR USRP endpoint":
@@ -1161,6 +1191,10 @@ def queue_live_deletion(request: dict[str, Any]) -> dict[str, Any]:
             net = [row for row in config.get("bridges", []) if isinstance(row, dict)
                    and (str(row.get("node")) == "1999" or row.get("cardType") in
                         {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})]
+            # Net rows already queued for removal in this same save do not
+            # keep the shared doorway alive; the active row is queued last.
+            net = [row for row in net if row.get("id") == bridge.get("id")
+                   or not (PENDING_ROOT / f"{require_bridge_id(row.get('id', ''))}.json").is_file()]
             if net != [bridge]:
                 raise LifecycleError("Other Net Bridge modes share this bridge, so ASR cannot remove DMR on its own.")
             verify_created_resources(manifest)
@@ -1307,8 +1341,17 @@ def preflight_creation(
     else:
         intent_root.mkdir(parents=True, exist_ok=True)
     destination = intent_root / f"{bridge_id}.json"
-    if destination.exists():
-        raise LifecycleError("A bridge creation preflight is already pending.")
+    if destination.exists() or destination.is_symlink():
+        # A failed or abandoned install leaves its intent behind; once it has
+        # expired it can never complete, so replace it instead of blocking forever.
+        try:
+            stale = read_json_regular(destination, root_only=root_map.root == Path("/") and os.geteuid() == 0)
+            expired = isinstance(stale, dict) and isinstance(stale.get("expiresAt"), int) and stale["expiresAt"] < created_at
+        except (OSError, ValueError, LifecycleError):
+            expired = False
+        if not expired:
+            raise LifecycleError("A bridge creation preflight is already pending.")
+        destination.unlink()
     if persist:
         atomic_json(destination, intent, 0o600)
     return {"ok": True, **intent}
@@ -1685,6 +1728,26 @@ def self_test() -> None:
         assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
         assert rpt.read_bytes()==prior and not unit.exists() and not directory.exists()
         assert all("asterisk" not in " ".join(call) for call in calls)
+        # Issue 864: when the last Net row is removed in the same save, a
+        # reservation has nothing left to preserve and is cleaned up too.
+        directory.mkdir(parents=True)
+        (directory / ".asr-bridge-owner.json").write_text(json.dumps(ownership_payload(identity, creation)))
+        unit.write_text(marker+"\n[Unit]\n")
+        config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"custom","bridges":[free]}))
+        assert not cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"] and unit.exists()
+        # Issue 902: an inactive DMR network goes while the active DMR network and
+        # YSF/P25 Net rows stay; the shared doorway is untouched.
+        ysf = {"id":"ysf_net","mode":"ysf","cardType":"ysf_net","node":"1999"}
+        config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"freedmr","bridges":[free,ysf,p25]}))
+        prior = rpt.read_bytes()
+        assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
+        assert rpt.read_bytes()==prior and not unit.exists() and not directory.exists()
+        directory.mkdir(parents=True)
+        (directory / ".asr-bridge-owner.json").write_text(json.dumps(ownership_payload(identity, creation)))
+        unit.write_text(marker+"\n[Unit]\n")
+        config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"custom","bridges":[]}))
+        assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
+        assert not unit.exists() and not directory.exists()
     with tempfile.TemporaryDirectory(prefix="asr-bridge-lifecycle-") as temporary:
         root = Path(temporary)
         config = root / "config.json"
@@ -1707,6 +1770,24 @@ def self_test() -> None:
             root_map=RootMap(root), now=1786500000,
         )
         creation_id = preflight["creationId"]
+        request_again = {
+            "bridgeId": "p25_net", "mode": "p25", "role": "net",
+            "mainNode": "123456", "bridgeNode": "1885",
+            "units": ["p25gateway-p25_net.service"],
+            "runtimePaths": ["/run/allscan-reimagined-p25-bridge-control/p25_net.json"],
+            "firewallFiles": [], "credentialEntry": True,
+        }
+        try:
+            preflight_creation(request_again, intent_root=creation_intents, manifest_root=manifests,
+                               root_map=RootMap(root), now=1786500000 + 5)
+        except LifecycleError as exc:
+            assert "already pending" in str(exc), "a live intent must still block a second preflight"
+        else:
+            raise AssertionError("a live creation intent was replaced")
+        replaced = preflight_creation(request_again, intent_root=creation_intents, manifest_root=manifests,
+                                      root_map=RootMap(root), now=1786500000 + CREATION_INTENT_TTL + 1)
+        assert replaced["creationId"] != creation_id, "an expired creation intent must be replaceable"
+        creation_id = replaced["creationId"]
         bridge_root = root / "opt/allscan-reimagined-bridges/p25_net"
         bridge_root.mkdir(parents=True)
         marker = bridge_root / ".asr-bridge-owner.json"
@@ -1954,6 +2035,33 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("shared unit ownership was accepted")
+    # An update refreshes the proxy inside existing DMR bridges; removal must still work.
+    with tempfile.TemporaryDirectory() as proxy_dir:
+        global SHIPPED_DMR_PROXY
+        saved_proxy = SHIPPED_DMR_PROXY
+        try:
+            shipped = Path(proxy_dir) / "shipped-proxy.py"
+            shipped.write_text("new proxy\n", encoding="utf-8")
+            os.chmod(shipped, 0o700)
+            SHIPPED_DMR_PROXY = shipped
+            copy = Path(proxy_dir) / "asr-tgif-dmr-proxy.py"
+            copy.write_text("new proxy\n", encoding="utf-8")
+            old_checksum = hashlib.sha256(b"old proxy\n").hexdigest()
+            assert exact_file_is_owned(copy, old_checksum)
+            errors: list[str] = []
+            exact_file_remove(copy, old_checksum, "Owned file", errors)
+            assert errors == [] and not copy.exists(), errors
+            other = Path(proxy_dir) / "other.py"
+            other.write_text("new proxy\n", encoding="utf-8")
+            errors = []
+            exact_file_remove(other, old_checksum, "Owned file", errors)
+            assert errors and other.exists(), "only the DMR proxy may match the shipped copy"
+            copy.write_text("edited by someone\n", encoding="utf-8")
+            errors = []
+            exact_file_remove(copy, old_checksum, "Owned file", errors)
+            assert errors and copy.exists(), "an edited proxy must be preserved"
+        finally:
+            SHIPPED_DMR_PROXY = saved_proxy
     print("ASR bridge lifecycle self-test: ok")
 
 

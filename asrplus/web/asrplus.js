@@ -501,12 +501,15 @@
     }
     commandHistory.scrollTop = commandHistory.scrollHeight
   }
+  // ASR Assist follows what happens to the commands it sent.
+  const commandWatchers = new Set()
   function recordCommandMessage(hub, message) {
     if(!canModify||!hub)return
     const key=commandMessageKey(hub)
     const messages=commandMessages(hub)
     messages.push({time:Date.now(),message:String(message).slice(0,400)})
     commandLogs.set(key,messages.slice(-30))
+    for(const watcher of commandWatchers)watcher(hub,String(message))
     if(commandMessageKey(selectedCommandHub())===key)updateCommandMessages()
   }
   function linkTargetKey(hub,node) { return commandMessageKey(hub)+':'+String(node) }
@@ -608,7 +611,7 @@
     finally {commandPending=false;updateCommandControls()}
   })
   // ASR Assist panel (assist.js): typed or spoken node commands run through control() above.
-  if (typeof window.asrplusAssistInit === 'function') window.asrplusAssistInit({ hubs: () => currentHubs, selectedHub: selectedCommandHub, hubAllows, control, bridgeControl, bansCall, schedCall })
+  if (typeof window.asrplusAssistInit === 'function') window.asrplusAssistInit({ hubs: () => currentHubs, talkers: () => (cachedStatus?.talkers) || [], selectedHub: selectedCommandHub, hubAllows, commandAvailable, linkBusy, control, bridgeControl, bansCall, schedCall, watch: fn => commandWatchers.add(fn) })
   // A web transceiver / IaxRpt client row carries a callsign, not a node.
   const isCallsignClientNode = node => /^[A-Za-z0-9]{1,3}[0-9][A-Za-z0-9]{1,7}$/.test(String(node)) && /[A-Za-z]/.test(String(node))
   const isCallsignClient = connection => isCallsignClientNode(connection?.node) &&
@@ -693,8 +696,11 @@
   // Read-only; the answer is signed on the node and re-checked on the controller.
   async function watchLinkReceipt(hub,label,id){
     const deadline=Date.now()+200000
+    let pause=300
     while(Date.now()<deadline){
-      await new Promise(resolve=>window.setTimeout(resolve,3000))
+      await new Promise(resolve=>window.setTimeout(resolve,pause))
+      // Ask quickly at first (most nodes answer within a second), then ease off to every 3 seconds.
+      pause=Math.min(3000,pause*1.3)
       let payload=null
       try{
         const response=await fetch('api.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ASRPlus-Requested-With':'control'},

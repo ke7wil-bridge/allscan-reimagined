@@ -257,7 +257,18 @@ def certificate_dns_names(cert: str) -> list:
     return re.findall(r"DNS:([^,\s]+)", out.stdout)[:8] if out.returncode == 0 else []
 
 
-def apache_tls_sites(root=Path("/etc/apache2"), dns_names=certificate_dns_names) -> list:
+def certificate_cn_names(cert: str) -> list:
+    """Common Name of a local certificate file, for old-style certificates with no
+    Subject Alternative Name such as Debian's default self-signed one (#933)."""
+    try:
+        out = subprocess.run(["/usr/bin/openssl", "x509", "-noout", "-subject", "-nameopt", "multiline", "-in", cert],
+                             capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return re.findall(r"commonName\s*=\s*(\S+)\s*$", out.stdout, re.M)[:1] if out.returncode == 0 else []
+
+
+def apache_tls_sites(root=Path("/etc/apache2"), dns_names=certificate_dns_names, cn_names=certificate_cn_names) -> list:
     """(hostname, certificate file) pairs of enabled Apache HTTPS sites (#570).
 
     Read-only. Lets the health probe verify a loopback HTTPS site whose
@@ -285,7 +296,7 @@ def apache_tls_sites(root=Path("/etc/apache2"), dns_names=certificate_dns_names)
             if not cert.startswith("/"):
                 continue
             server_name = directives.get("servername", "").split("://")[-1].split(":")[0]
-            names = [server_name] if server_name else dns_names(cert)
+            names = [server_name] if server_name else (dns_names(cert) or cn_names(cert))
             for name in names:
                 if valid_hostname(name) and (name, cert) not in sites:
                     sites.append((name, cert))

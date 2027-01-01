@@ -9,7 +9,7 @@ $msg = [];
 define('ASR_SETTINGS_FILE', '/etc/allscan-reimagined/config.json');
 define('ASR_SECRETS_FILE', '/etc/allscan-reimagined/secrets.json');
 define('SAVE_REIMAGINED_SETTINGS', 'Save Reimagined Settings');
-define('ASR_MAX_BRIDGES', 16);
+define('ASR_MAX_BRIDGES', 100);
 define('ASR_MAX_CUSTOM_YSF_REFLECTORS', 32);
 define('ASR_MAX_APPROVED_DESTINATIONS', 256);
 define('ASR_ROLLBACK_HELPER', '/usr/local/sbin/allscan-reimagined-rollback');
@@ -111,7 +111,7 @@ function asrSettingsCleanLogo($value) {
 		return asrSettingsWebPath('asr-logo-bright-r-tight.png');
 	$value = asrRebaseLegacyWebPath($value);
 	$localPrefix = preg_quote(rtrim((string) $urlbase, '/'), '#');
-	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+$#', $value))
+	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+(\?v=[0-9]+)?$#', $value))
 		return $value;
 	if(preg_match('#^https?://[A-Za-z0-9._~:/?#\[\]@!$&\'()*+,;=%-]+$#', $value))
 		return $value;
@@ -124,11 +124,12 @@ function asrSettingsHandleLogoUpload(&$error) {
 	if((int) ($_FILES['headerLogoUpload']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE)
 		return '';
 	if((int) $_FILES['headerLogoUpload']['error'] !== UPLOAD_ERR_OK) {
-		$error = 'Header logo upload failed.';
+		$error = (int) $_FILES['headerLogoUpload']['error'] === UPLOAD_ERR_INI_SIZE
+			? 'Header logo is too large for this node. Use a smaller image.' : 'Header logo upload failed.';
 		return null;
 	}
-	if((int) ($_FILES['headerLogoUpload']['size'] ?? 0) > 1048576) {
-		$error = 'Header logo must be 1 MB or smaller.';
+	if((int) ($_FILES['headerLogoUpload']['size'] ?? 0) > 8 * 1024 * 1024) {
+		$error = 'Header logo must be 8 MB or smaller.';
 		return null;
 	}
 	$tmp = (string) ($_FILES['headerLogoUpload']['tmp_name'] ?? '');
@@ -160,7 +161,8 @@ function asrSettingsHandleLogoUpload(&$error) {
 		$old = $uploadDir . '/header-logo.' . $oldExt;
 		if($old !== $target && file_exists($old)) @unlink($old);
 	}
-	return asrSettingsUploadUrl() . '/header-logo.' . $ext;
+	// The version makes browsers fetch the new image instead of showing the cached old one.
+	return asrSettingsUploadUrl() . '/header-logo.' . $ext . '?v=' . time();
 }
 
 function asrSettingsCleanBridgeId($value) {
@@ -382,6 +384,10 @@ function asrSettingsValidateCustomYsfCatalog($bridges, &$error) {
 			$name = strtoupper((string)($custom['name'] ?? ''));
 			$host = strtolower((string)($custom['host'] ?? ''));
 			$localOverride = in_array($host, ['127.0.0.1','localhost','::1'], true);
+			// The YSF Net wizard stores its own reflector as a custom entry and also
+			// writes it into the hosts file. Same ID and same name is that entry
+			// (not a duplicate), same as the YSF controller's merge rule.
+			if(isset($byId[$id]) && strtoupper($byId[$id]) === $name) continue;
 			if(isset($byId[$id]) && !$localOverride) {
 				$error = "Custom YSF reflector \"$name\" duplicates installed reflector ID $id. Remove the custom entry and use catalog destination $id.";
 				return false;
@@ -525,7 +531,76 @@ function asrSettingsBridgeGainValue($bridge, $direction) {
     return 0.0;
 }
 
+// Browsers (and PHP's max_input_vars=1000) cannot carry a long bridge list as
+// one field per setting, so the page sends the rows as one JSON field and
+// this puts them back. Anything cut off or inconsistent is refused whole.
+function asrSettingsExpandBridgeRowsPost(&$error) {
+	$raw = $_POST['bridgeRowsJson'] ?? null;
+	if($raw === null) {
+		$limit = (int) ini_get('max_input_vars');
+		$posted = 0;
+		$stack = [$_POST];
+		while($stack) {
+			$item = array_pop($stack);
+			foreach($item as $value) {
+				if(is_array($value)) $stack[] = $value; else $posted++;
+			}
+		}
+		if($limit > 0 && $posted >= $limit - 3) {
+			$error = 'The page sent more settings than the server accepts in one request, so part of the form was cut off. Reload the page and try again. No settings were saved.';
+			return false;
+		}
+		if(isset($_POST['bridgeRowsExpected']) && (int) $_POST['bridgeRowsExpected'] !== count((array) ($_POST['bridgeId'] ?? []))) {
+			$error = 'The bridge list that arrived does not match the one on the page. Reload the page and try again. No settings were saved.';
+			return false;
+		}
+		return true;
+	}
+	$data = is_string($raw) && strlen($raw) <= 8388608 ? json_decode($raw, true, 6) : null;
+	if(!is_array($data) || !isset($data['rows']) || !is_int($data['rows']) || !isset($data['fields']) || !is_array($data['fields'])) {
+		$error = 'The bridge list could not be read. Reload the page and try again. No settings were saved.';
+		return false;
+	}
+	$ids = $data['fields']['bridgeId'] ?? [];
+	if(!is_array($ids) || count($ids) !== $data['rows'] || $data['rows'] < 0 || $data['rows'] > ASR_MAX_BRIDGES) {
+		$error = $data['rows'] > ASR_MAX_BRIDGES
+			? 'A maximum of ' . ASR_MAX_BRIDGES . ' bridge cards is supported. Remove extra bridge cards before saving. No settings were saved.'
+			: 'The bridge list that arrived does not match the one on the page. Reload the page and try again. No settings were saved.';
+		return false;
+	}
+	foreach($data['fields'] as $name => $values) {
+		if(!is_string($name) || !preg_match('/^bridge[A-Za-z0-9]+$/D', $name) || !is_array($values) || !array_is_list($values) || count($values) > $data['rows']) {
+			$error = 'The bridge list could not be read. Reload the page and try again. No settings were saved.';
+			return false;
+		}
+		foreach($values as $value) {
+			if(!is_string($value)) {
+				$error = 'The bridge list could not be read. Reload the page and try again. No settings were saved.';
+				return false;
+			}
+		}
+		$_POST[$name] = $values;
+	}
+	unset($_POST['bridgeRowsJson']);
+	return true;
+}
+
+function asrSettingsInstallLimitError($payload) {
+	$config = asrSettingsReadConfig();
+	return asrSettingsInstallLimitErrorFor(is_array($config['bridges'] ?? null) ? $config['bridges'] : [], $payload);
+}
+
+function asrSettingsInstallLimitErrorFor($bridges, $payload) {
+	if(count($bridges) < ASR_MAX_BRIDGES) return '';
+	$id = asrSettingsCleanBridgeId(is_array($payload) ? ($payload['bridgeId'] ?? '') : '');
+	foreach($bridges as $bridge) {
+		if($id !== '' && is_array($bridge) && asrSettingsCleanBridgeId($bridge['id'] ?? '') === $id) return '';
+	}
+	return 'A maximum of ' . ASR_MAX_BRIDGES . ' bridge cards is supported. Remove a bridge card before adding another. Nothing was installed.';
+}
+
 function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNode = '') {
+	if(!asrSettingsExpandBridgeRowsPost($error)) return [];
 	$ids = $_POST['bridgeId'] ?? [];
 	$modes = $_POST['bridgeMode'] ?? [];
 	$nodes = $_POST['bridgeNode'] ?? [];
@@ -689,9 +764,9 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 			return [];
 		}
 		// D-Star needs the stick relay, gateway and node the wizard installs.
-		if($rawMode === 'dstar' && (($priorNode['mode'] ?? '') !== 'dstar'
-			|| (string)($priorNode['node'] ?? '') !== $rawNode)) {
-			$error = 'Use + Add Bridge to install a D-Star bridge or change its node.';
+		// A saved D-Star bridge may change number through the renumber step on Save.
+		if($rawMode === 'dstar' && ($priorNode['mode'] ?? '') !== 'dstar') {
+			$error = 'Use + Add Bridge to install a D-Star bridge.';
 			return [];
 		}
 		if(ltrim($rawNode, '0') === '1999' && $rawCardType === 'standard'
@@ -772,6 +847,11 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 				&& ($existingForMode['backendMode'] ?? '') === 'managed'
 				&& ($existingForMode['managedTargetFile'] ?? '') === "/opt/allscan-reimagined-bridges/$id/tgif-run/net-target";
 			if(!$managedDmrRuntime) {
+				if($existingForMode === [] && $rawAbinfoPath === '' && $rawDvswitchScript === '' && $rawAnalogConfig === '') {
+					// #903: a Settings page opened before this Net Bridge was removed still posts its row.
+					$error = 'This Settings page is out of date. Refresh it and try again.';
+					return [];
+				}
 				if(!preg_match('#^/tmp/ABInfo_[0-9]{2,5}\.json$#D', $rawAbinfoPath)) {
 					$error = "DMR Net Bridge \"$id\" needs an ABInfo path such as /tmp/ABInfo_12345.json.";
 					return [];
@@ -1073,6 +1153,14 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 		}
 		// Preserve installer-owned/runtime metadata that Settings does not expose.
 		// Editable fields above remain authoritative.
+		// A save must not erase what the installer recorded: the form has no field for these on any card
+		// except a YSF Net Bridge, so a blank here means "nothing posted", not "cleared".
+		if(isset($existingById[$id]) && is_array($existingById[$id]) && $rawCardType !== 'ysf_net') {
+			foreach(array('mmdvmService', 'analogBridgeService', 'emulatorService', 'ysfGatewayService', 'ysfGatewayConfig', 'mmdvmConfig', 'ysfHostsPath') as $keepKey) {
+				$keepOld = $existingById[$id][$keepKey] ?? '';
+				if(is_string($keepOld) && $keepOld !== '' && (string)($bridge[$keepKey] ?? '') === '') $bridge[$keepKey] = $keepOld;
+			}
+		}
 		if(isset($existingById[$id]) && is_array($existingById[$id]))
 			$bridge = array_replace($existingById[$id], $bridge);
         // Keep installer-owned gain fields aligned with the dashboard values.
@@ -1203,7 +1291,7 @@ function asrSettingsWriteConfig(&$config, &$error) {
 		return false;
 	}
 	try {
-		if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json')) {
+		if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json') || asrSettingsZelloPendingOnHost()) {
 			$error = 'Isolated Zello retirement is incomplete. Administrator recovery is required before saving Settings.';
 			return false;
 		}
@@ -1217,14 +1305,20 @@ function asrSettingsWriteConfig(&$config, &$error) {
             $currentNet = asrSettingsNetRows($current['bridges'] ?? []);
             $nextNet = asrSettingsNetRows($config['bridges'] ?? []);
             $nextNetIds = array_column($nextNet, 'id');
-            foreach($currentNet as $netRow) {
-                if(in_array($netRow['id'] ?? '', $nextNetIds, true)) continue;
-                if(!asrSettingsSoleNetDmr($current['bridges'] ?? []) || $nextNet
-                    || ($current['netBridgeMode'] ?? '') !== 'dmr') {
+            $removedNet = array_filter($currentNet, static fn($netRow) => !in_array($netRow['id'] ?? '', $nextNetIds, true));
+            if($removedNet) {
+                // Managed DMR Net rows only; node 1999 and the mode selection
+                // stay while any Net row remains and go with the last one.
+                $activeNetwork = asrSettingsActiveDmrNetwork($currentNet, $current['netBridgeDmrNetwork'] ?? '');
+                $activeSurvives = count(array_filter($nextNet,
+                    static fn($netRow) => ($netRow['cardType'] ?? '') === 'dmr_net'
+                        && strtolower((string)($netRow['dmrNetwork'] ?? 'tgif')) === $activeNetwork)) > 0;
+                if(!asrSettingsAllManagedDmrNet($removedNet)
+                    || ($current['netBridgeMode'] ?? '') !== 'dmr' || ($nextNet && !$activeSurvives)) {
                     $error = 'Net Bridge selection changed or shared retirement is not qualified. Reload Settings.';
                     return false;
                 }
-                unset($config['netBridgeMode']);
+                if(!$nextNet) { unset($config['netBridgeMode']); unset($config['netBridgeDmrNetwork']); }
             }
 			$config = asrSettingsPreserveManualHolds($config, $current);
 			$config = asrSettingsPreserveM17Qualification($config, $current);
@@ -1284,7 +1378,7 @@ function asrSettingsModernNav($activeSection) {
 	echo '<nav class="asr-settings-nav" aria-label="Settings categories">';
 	echo '<div class="asr-settings-nav-heading"><strong>Settings</strong><span>Choose a task</span></div>';
 	$accountClass = $activeSection === 'account' ? ' class="asr-settings-nav-account is-active" aria-current="page"' : ' class="asr-settings-nav-account"';
-	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, and password</span></a>';
+	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, ASR Assist, and password</span></a>';
 	if(!adminUser()) {
 		echo '<a href="?section=appearance"' . ($activeSection === 'appearance' ? ' aria-current="page"' : '') . '><strong>Appearance &amp; Display</strong><span>Personal display preferences</span></a>';
 		echo '</nav>';
@@ -1311,6 +1405,18 @@ function asrSettingsAccountPostValid($user) {
 	return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
 		&& asrSettingsRollbackPostIsSameOrigin(true)
 		&& $token !== '' && is_string($posted) && hash_equals($token, $posted);
+}
+
+function asrSettingsAssistantAssets() {
+	$html = @file_get_contents(dirname(__DIR__) . '/assistant-settings.html');
+	if(!is_string($html) || !preg_match_all('/<(script|link)\b[^>]*>/i', $html, $tags, PREG_SET_ORDER)) return;
+	foreach($tags as $tag) {
+		if(!preg_match('/(?:src|href)="([A-Za-z0-9_\/.\-]+\/assets\/[A-Za-z0-9_.\-]+\.(?:js|css))"/', $tag[0], $url)) continue;
+		$u = asrSettingsH($url[1]);
+		if(strtolower($tag[1]) === 'script') echo '<script type="module" src="' . $u . '"></script>';
+		elseif(stripos($tag[0], 'modulepreload') !== false) echo '<link rel="modulepreload" href="' . $u . '">';
+		else echo '<link rel="stylesheet" href="' . $u . '">';
+	}
 }
 
 function asrSettingsRenderAccount($userModel, &$user) {
@@ -1398,8 +1504,8 @@ function asrSettingsRenderAccount($userModel, &$user) {
 			<section class="asr-account-flat-form asr-account-passkeys"><header><h3>Passkeys</h3><p>Sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. Your password always keeps working.</p></header>
 			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?passkeys=1'); ?>">Manage Passkeys</a></div></section>
 			<?php endif; ?>
-			<section class="asr-account-flat-form asr-account-assistant"><header><h3>ASR Assist</h3><p>Voice, microphone and, for admins, the on/off switch and answer options.</p></header>
-			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?assistant=1'); ?>">ASR Assist settings</a></div></section>
+			<section id="asr-assist" class="asr-account-flat-form asr-account-assistant"><header><h3>ASR Assist</h3><p>Voice, microphone and, for admins, the on/off switch and answer options.</p></header>
+			<div id="asr-assistant-root"><p>Loading ASR Assist settings…</p></div><?php asrSettingsAssistantAssets(); ?></section>
 		</main>
 	</div>
 	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
@@ -1425,20 +1531,42 @@ function asrSettingsSaveCsrfToken($user) {
 
 // Reverse proxy support is opt-in through a root-controlled host allowlist.
 // A direct remote client cannot use a forwarded header to assert TLS.
-function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null): string {
+// Lines of a root-owned, non-writable regular file, or null when the file is
+// missing or unsafe. Used for the proxy trust lists below.
+function asrSettingsRootOwnedLines(string $path): ?array {
+	$info = @lstat($path);
+	if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
+		|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
+		|| $info['size'] > 8192)
+		return null;
+	$lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+	return is_array($lines) ? $lines : null;
+}
+
+function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null, ?array $trustedProxies = null): string {
 	if(!empty($server['HTTPS']) && strtolower((string) $server['HTTPS']) !== 'off')
 		return 'https';
-	if(!in_array((string) ($server['REMOTE_ADDR'] ?? ''), ['127.0.0.1', '::1'], true)
-		|| ($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
+	if(($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
 		return 'http';
-	if($trustedHosts === null) {
-		$path = '/etc/allscan-reimagined-trusted-loopback-tls-hosts';
-		$info = @lstat($path);
-		if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
-			|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
-			|| $info['size'] > 8192)
+	$remote = (string) ($server['REMOTE_ADDR'] ?? '');
+	if(!in_array($remote, ['127.0.0.1', '::1'], true)) {
+		// Docker publishes the Tailscale Serve target through the bridge, so the
+		// proxy arrives from the container gateway. Only exact addresses in the
+		// root-owned file are trusted; never a range, never a client header.
+		if($trustedProxies === null)
+			$trustedProxies = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-proxies');
+		if(!is_array($trustedProxies) || $remote === '' || !filter_var($remote, FILTER_VALIDATE_IP))
 			return 'http';
-		$trustedHosts = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+		$listed = false;
+		foreach($trustedProxies as $proxy) {
+			if(is_string($proxy) && hash_equals(strtolower(trim($proxy)), strtolower($remote)))
+				$listed = true;
+		}
+		if(!$listed)
+			return 'http';
+	}
+	if($trustedHosts === null) {
+		$trustedHosts = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-loopback-tls-hosts');
 		if(!is_array($trustedHosts))
 			return 'http';
 	}
@@ -1784,7 +1912,7 @@ function asrSettingsApplyBackupDisplay($plan, $confirmation, &$error, $settingsF
     }
     $temporary = '';
     try {
-        if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json')) {
+        if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json') || asrSettingsZelloPendingOnHost()) {
             $error = 'Bridge lifecycle recovery is pending. Restore is disabled.';
             return false;
         }
@@ -1993,6 +2121,68 @@ function asrSettingsNetRows($bridges) {
             || (string)($row['node'] ?? '') === '1999')));
 }
 
+function asrSettingsAllManagedDmrNet($rows) {
+    foreach((array)$rows as $r) {
+        if(!is_array($r) || ($r['cardType'] ?? '') !== 'dmr_net' || ($r['mode'] ?? '') !== 'dmr'
+            || ($r['backendMode'] ?? '') !== 'managed' || ($r['managedNetControl'] ?? false) !== true
+            || (string)($r['node'] ?? '') !== '1999') return false;
+    }
+    return true;
+}
+
+function asrSettingsBridgeLabel($bridge) {
+    $title = trim((string)(is_array($bridge) ? ($bridge['title'] ?? '') : ''));
+    return $title !== '' ? $title : (is_array($bridge) ? (string)($bridge['id'] ?? 'a bridge') : 'a bridge');
+}
+
+// Empty string when this saved Net row may be removed; otherwise the plain
+// reason. Only managed DMR Net rows are qualified (each DMR network is its own
+// row on the shared node 1999). Node 1999 itself stays while any Net row
+// remains and goes with the last one, which the lifecycle helper enforces.
+// Short plain reason shown next to a Remove button that is switched off.
+function asrSettingsNetRemovalShort($why) {
+	if($why === '') return '';
+	if(strpos($why, 'Select DMR as the Net Bridge mode') === 0) return 'Switch the Net Bridge to DMR first.';
+	if(strpos($why, 'Switch the Net Bridge to another network first') === 0) return 'Switch to another network first.';
+	if(strpos($why, 'is not supported yet') !== false) return 'Can’t be removed here yet.';
+	if(strpos($why, 'cannot prove') !== false) return 'ASR did not create this one, so it stays.';
+	return 'Can’t be removed right now.';
+}
+
+// Name of the DMR network that currently owns the shared Net Bridge. A blank saved
+// value means TGIF when several DMR networks exist, otherwise the only one.
+function asrSettingsActiveDmrNetwork($bridges, $activeNetwork) {
+    $active = strtolower(trim((string)$activeNetwork));
+    if($active !== '') return $active;
+    $dmr = array_values(array_filter((array)$bridges, static fn($r) => is_array($r) && ($r['cardType'] ?? '') === 'dmr_net'));
+    if(count($dmr) === 1) return strtolower((string)($dmr[0]['dmrNetwork'] ?? 'tgif'));
+    return 'tgif';
+}
+
+// The active DMR network runs the shared node 1999, so it can only be removed with
+// the last Net row of any mode. Other (inactive) DMR networks can go at any time.
+function asrSettingsNetActiveRemovalProblem($existingBridges, $remainingBridges, $row, $activeNetwork) {
+    if(!is_array($row) || ($row['cardType'] ?? '') !== 'dmr_net') return '';
+    if(strtolower((string)($row['dmrNetwork'] ?? 'tgif')) !== asrSettingsActiveDmrNetwork($existingBridges, $activeNetwork)) return '';
+    foreach(asrSettingsNetRows($remainingBridges) as $other) {
+        if(($other['id'] ?? '') !== ($row['id'] ?? ''))
+            return 'Switch the Net Bridge to another network first, or remove all the Net networks together. Nothing was changed.';
+    }
+    return '';
+}
+
+function asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $row, $previews) {
+    $label = asrSettingsBridgeLabel($row);
+    $qualified = static fn($r) => is_array($r) && ($r['cardType'] ?? '') === 'dmr_net' && ($r['mode'] ?? '') === 'dmr'
+        && ($r['backendMode'] ?? '') === 'managed' && ($r['managedNetControl'] ?? false) === true
+        && (string)($r['node'] ?? '') === '1999';
+    if(!$qualified($row))
+        return 'Removing “' . $label . '” is not supported yet. Only DMR Net Bridge networks can be removed here; YSF, P25, NXDN and M17 Net Bridges stay. Nothing was saved.';
+    if(empty($previews[(string)($row['id'] ?? '')]['owned']))
+        return 'ASR cannot prove it created “' . $label . '”, so it will not remove it. Nothing was saved.';
+    return '';
+}
+
 function asrSettingsSoleNetDmr($bridges) {
     $net = asrSettingsNetRows($bridges);
     return count($net) === 1 && ($net[0]['id'] ?? '') === 'dmr_tgif_net'
@@ -2001,7 +2191,7 @@ function asrSettingsSoleNetDmr($bridges) {
         && (string)($net[0]['node'] ?? '') === '1999';
 }
 
-function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
+function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error, $activeNetwork = '') {
 	$error = '';
 	$existing = [];
 	foreach((array)$existingBridges as $bridge) {
@@ -2039,6 +2229,14 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	}
 	$confirmed = array_keys($byId);
 	sort($confirmed, SORT_STRING);
+	$unconfirmed = array_values(array_diff($missing, $confirmed));
+	if($unconfirmed) {
+		$names = array_map(static fn($mid) => '“' . asrSettingsBridgeLabel($existing[$mid]) . '”', array_slice($unconfirmed, 0, 6));
+		$error = 'Settings did not receive ' . implode(', ', $names) . (count($unconfirmed) > 6 ? ' and ' . (count($unconfirmed) - 6) . ' more' : '')
+			. ' and no removal was confirmed for ' . (count($unconfirmed) === 1 ? 'it' : 'them') . ', so nothing was saved and nothing was removed. '
+			. 'Every removed saved bridge must have one exact deletion confirmation. Reload Settings and try again.';
+		return null;
+	}
 	if($confirmed !== $missing) {
 		$error = 'Every removed saved bridge must have one exact deletion confirmation. Reload Settings and try again.';
 		return null;
@@ -2050,10 +2248,10 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	$previews = is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : [];
 	$queue = [];
 	foreach($missing as $id) {
-        if(asrSettingsNetRows([$existing[$id]]) && (!asrSettingsSoleNetDmr($existingBridges)
-            || asrSettingsNetRows($nextBridges) || empty($previews[$id]['owned']))) {
-            $error = 'Net Bridge removal requires the sole ASR-owned managed DMR mode. Other Net mode retirement is not yet qualified.';
-            return null;
+        if(asrSettingsNetRows([$existing[$id]])) {
+            $netProblem = asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $existing[$id], $previews);
+            if($netProblem === '') $netProblem = asrSettingsNetActiveRemovalProblem($existingBridges, $nextBridges, $existing[$id], $activeNetwork);
+            if($netProblem !== '') { $error = $netProblem; return null; }
         }
 		$confirmation = $byId[$id];
 		if(isset($previews[$id])) {
@@ -2117,6 +2315,23 @@ function asrSettingsValidateOwnedBridgeMutations($existingBridges, $nextBridges,
 		}
 	}
 	return true;
+}
+
+// The active Net DMR network owns shared node 1999, so it is queued last: the
+// other Net rows are then already pending removal when it is checked.
+function asrSettingsOrderDeletionQueue($queue, $existingBridges, $activeNetwork) {
+	$activeNetwork = strtolower($activeNetwork);
+	$isActive = static function($request) use ($existingBridges, $activeNetwork) {
+		foreach($existingBridges as $row) {
+			if(!is_array($row) || ($row['id'] ?? '') !== ($request['bridgeId'] ?? '')) continue;
+			if(($row['cardType'] ?? '') !== 'dmr_net') return false;
+			return $activeNetwork === '' ? count(asrSettingsNetRows($existingBridges)) === 1
+				: strtolower((string)($row['dmrNetwork'] ?? 'tgif')) === $activeNetwork;
+		}
+		return false;
+	};
+	usort($queue, static fn($a, $b) => ((int)$isActive($a)) <=> ((int)$isActive($b)));
+	return $queue;
 }
 
 function asrSettingsQueueBridgeDeletion($request, &$error) {
@@ -2283,6 +2498,41 @@ function asrSettingsReadYsfHostsUpload($bridgeId, &$error) {
 	return $content;
 }
 
+function asrSettingsContainerUpdateMode() {
+	return strtolower(trim((string) getenv('ASR_UPDATE_MODE'))) === 'container';
+}
+
+// Docker/container nodes go back through the container updater (the same one the
+// dashboard's Update ASR dialog uses), not the native-install rollback helper.
+function asrSettingsContainerRollbackOffer(&$error) {
+	$error = '';
+	$helper = '/usr/local/sbin/allscan-reimagined-updater';
+	if(!function_exists('exec') || !is_executable($helper)) {
+		$error = 'Going back is not available: the container update tools are missing. Ask the node administrator to re-apply the ASR host tools.';
+		return null;
+	}
+	$output = [];
+	$status = 1;
+	exec('timeout 10 sudo -n ' . escapeshellarg($helper) . ' --check-json 2>/dev/null', $output, $status);
+	$data = json_decode(implode("\n", $output), true);
+	if($status !== 0 || !is_array($data) || empty($data['ok'])) {
+		$error = 'Going back is not available right now: the update service did not answer. Try again in a minute.';
+		return null;
+	}
+	$info = isset($data['rollback']) && is_array($data['rollback']) ? $data['rollback'] : [];
+	if(empty($info['available'])) {
+		$reason = isset($info['reason']) && is_string($info['reason']) ? asrSettingsCleanText($info['reason'], 180) : '';
+		$error = 'Going back is not available: ' . ($reason !== '' ? $reason : 'no earlier version is saved.');
+		return null;
+	}
+	$version = isset($info['toVersion']) && is_string($info['toVersion']) ? $info['toVersion'] : '';
+	if(!preg_match('/^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?$/D', $version)) {
+		$error = 'Going back is not available: the saved version could not be read.';
+		return null;
+	}
+	return ['label' => $version];
+}
+
 function asrSettingsRollbackCandidates($currentVersion, &$error) {
 	$data = asrSettingsRunRollbackHelper('list', '', $error);
 	if(!$data)
@@ -2343,13 +2593,13 @@ function asrSettingsSourceOption($source, $value, $label) {
 	return '<option value="' . asrSettingsH($value) . '"' . ($source === $value ? ' selected' : '') . '>' . asrSettingsH($label) . '</option>';
 }
 
-function asrSettingsBridgeOrderControls($deleteDisabled = false, $showRemove = true) {
+function asrSettingsBridgeOrderControls($deleteDisabled = false, $showRemove = true, $netRemoveReason = null) {
 ?>
 	<div class="asr-bridge-panel-actions">
 		<button class="asr-bridge-drag-handle" type="button" draggable="true" aria-label="Drag bridge to reorder" title="Drag bridge to reorder"><span aria-hidden="true">↕</span> Drag</button>
 		<button class="asr-bridge-move-up" type="button" aria-label="Move bridge up" title="Move bridge up"><span aria-hidden="true">↑</span> Up</button>
 		<button class="asr-bridge-move-down" type="button" aria-label="Move bridge down" title="Move bridge down"><span aria-hidden="true">↓</span> Down</button>
-		<?php if($showRemove): ?><button class="asr-bridge-delete" type="button"<?php echo $deleteDisabled ? ' disabled title="Removal is disabled while bridge ownership is unknown."' : ''; ?>>Remove</button><?php endif; ?>
+		<?php if($showRemove): ?><button class="asr-bridge-delete" type="button"<?php echo $deleteDisabled ? ' disabled title="Remove is unavailable: ASR cannot yet verify who manages this bridge. Open the card for details."' : ''; ?>>Remove</button><?php elseif($netRemoveReason !== null): ?><button class="asr-net-remove-all asr-bridge-delete-style" type="button"<?php echo $netRemoveReason !== '' ? ' disabled title="' . asrSettingsH($netRemoveReason) . '"' : ' title="Remove the whole Net Bridge"'; ?>>Remove</button><?php else: ?><button class="asr-bridge-open-removal" type="button" title="Zello is removed with its own safety check. This opens it.">Remove</button><?php endif; ?>
 	</div>
 <?php
 }
@@ -2428,7 +2678,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		'zello' => 'Displays the installed Zello bridge and recent or currently transmitting Zello identities. ASR does not manage Zello account sign-in here.',
 		'dstar' => 'Connects an AllStar bridge node to a D-Star reflector through a USB AMBE stick. To change the reflector or stick, run + Add Bridge again with the same D-Star choice.',
 	][$mode] ?? 'Connects a private AllStar bridge node to a digital network.';
-	$clientTabLabel = $mode === 'zello' ? 'Recent Talkers' : ($mode === 'dmr' ? 'TGIF Sessions' : 'Client Data');
+	$clientTabLabel = $mode === 'zello' ? 'Recent Talkers' : ($mode === 'dmr' && strtolower((string)($bridge['dmrNetwork'] ?? 'tgif')) === 'tgif' ? 'TGIF Sessions' : 'Client Data');
 ?>
 	<div class="<?php echo $unifiedNetMode ? 'asr-net-mode-settings-row' : 'asr-bridge-settings-row asr-bridge-order-item is-collapsed'; ?>" data-saved-bridge-id="<?php echo asrSettingsH($id); ?>" data-ownership-state="<?php echo asrSettingsH($ownershipState); ?>" data-delete-preview="<?php echo asrSettingsH($deletePreviewJson); ?>">
 		<?php if(!$unifiedNetMode): ?>
@@ -2441,17 +2691,20 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				</span>
 				<?php if(!$modernUi): ?><span class="asr-settings-toggle-icon" aria-hidden="true">+</span><?php endif; ?>
 			</button>
-			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown', !$isolatedZello); ?>
+			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown' && $mode !== 'beacon', !$isolatedZello); ?>
 		</div>
 		<?php else: ?>
             <div class="asr-bridge-panel-header">
                 <strong class="asr-bridge-panel-name"><?php echo asrSettingsH($modeLabel); ?> Net Bridge</strong>
-                <button type="button" class="asr-bridge-delete"<?php echo (!$netRemovalAllowed || !$isAsrOwned) ? ' disabled title="Removal requires the sole ASR-owned managed DMR mode."' : ''; ?>>Remove <?php echo asrSettingsH($modeLabel); ?> Net Bridge and Managed Resources</button>
+                <button type="button" class="asr-bridge-delete"<?php echo (!$netRemovalAllowed || !$isAsrOwned) ? ' disabled title="Removal is not available for this Net bridge. See the note below."' : ''; ?>>Remove <?php echo asrSettingsH($modeLabel); ?> Net Bridge and Managed Resources</button>
             </div>
-            <p class="asr-settings-inline-note"><?php echo ($netRemovalAllowed && $isAsrOwned) ? 'Disconnect Net DMR first. Confirm removal, then Save All Bridge Changes. Other bridges are preserved.' : 'Removal is not qualified for this Net mode or shared configuration.'; ?></p>
+            <p class="asr-settings-inline-note"><?php echo ($netRemovalAllowed && $isAsrOwned) ? 'Disconnect Net DMR first. Confirm removal, then Save All Bridge Changes. Other bridges are preserved.' : 'Removal is not supported for this Net bridge: ASR must own it, and only DMR Net networks can be removed.'; ?></p>
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
+		<?php if($ownershipState === 'unknown' && !$unifiedNetMode && !$isolatedZello && $mode !== 'beacon'): ?>
+		<p class="asr-settings-inline-note asr-bridge-removal-reason">Remove is unavailable right now: ASR cannot yet verify who manages this bridge, so it will not offer to delete it. Reload Settings. If this stays, the bridge's saved settings may have been changed outside ASR.</p>
+		<?php endif; ?>
 		<?php if($isolatedZello): ?>
             <p class="asr-bridge-section-note">Isolated Zello: use the dedicated removal preview to remove and reinstall this bridge. Display names and card order can still be changed.</p>
             <button type="button" data-zello-retire-preview>Check Removal</button>
@@ -2538,7 +2791,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 					<?php if(!in_array($mode, ['zello','beacon'], true)): ?><?php echo asrSettingsSourceOption($cardRole, 'net', 'Net Bridge'); ?><?php endif; ?>
 				</select><small>Standard represents one fixed or externally managed bridge. Net Bridge is the selectable digital bridge role; the Unified Net Bridge shares private transport node 1999 across DMR, YSF, P25, NXDN, and M17.</small></label>
 				<input name="bridgeId[]" type="hidden" value="<?php echo asrSettingsH($id); ?>">
-				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.</small></label>
+				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.<?php if(!empty($id) && !$isolatedZello && $mode !== 'beacon' && ($bridge['managedNetControl'] ?? false) !== true && ($bridge['cardType'] ?? '') !== 'dmr_net'): ?> Changing this number on a saved bridge renumbers it everywhere when you save: AllStar restarts briefly and its links are restored.<?php endif; ?></small></label>
 				<label><span>Dashboard Name <small class="asr-field-requirement">Optional</small></span><input name="bridgeTitle[]" type="text" placeholder="New Digital Bridge" value="<?php echo asrSettingsH($bridge['title'] ?? ''); ?>"><small>The name operators see on the Bridges dashboard. Leave blank while adding a card to keep the draft label until you choose its mode.</small></label>
                 <label><span>Bridge → AllStar gain (dB)</span><input name="bridgeGainInDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'in')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?><small>Saved per bridge. Apply the bridge setup to activate gain changes.</small></label>
                 <label><span>AllStar → Bridge gain (dB)</span><input name="bridgeGainOutDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'out')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?></label>
@@ -2596,7 +2849,13 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		</div>
 
 
-		<div class="asr-bridge-panel-section asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Sessions"<?php echo ($cardType === 'standard' && $mode === 'dmr') ? '' : ' hidden'; ?>><?php if(($bridge['architecture'] ?? '') === 'direct-dvswitch' && $backendMode === 'managed' && $isAsrOwned): ?><div class="asr-bridge-section-copy"><strong>Managed direct DMR runtime</strong><span>Edit TGIF identity, talkgroup, timeslot, gains, or endpoint through validated preview and rollback.</span></div><button type="button" data-edit-direct-dmr="<?php echo asrSettingsH($directDmrEditJson); ?>">Edit managed DMR runtime</button><p class="asr-bridge-section-note">Leave the key blank to keep it when DMR ID and ESSID are unchanged. Identity changes require the matching replacement key.</p><?php endif; ?><?php asrSettingsRenderTgifAccount(); ?></div>
+		<?php if(($bridge['architecture'] ?? '') === 'direct-dvswitch' && $backendMode === 'managed' && $isAsrOwned): ?>
+		<div class="asr-bridge-panel-section asr-standard-dmr-edit" data-bridge-tab-label="Edit DMR"<?php echo ($cardType === 'standard' && $mode === 'dmr') ? '' : ' hidden'; ?>><div class="asr-bridge-section-copy"><strong>Managed direct DMR runtime</strong><span>Edit TGIF identity, talkgroup, timeslot, gains, or endpoint through validated preview and rollback.</span></div><button type="button" data-edit-direct-dmr="<?php echo asrSettingsH($directDmrEditJson); ?>">Edit managed DMR runtime</button><p class="asr-bridge-section-note">Leave the key or password blank to keep it when DMR ID and ESSID are unchanged. Identity changes require the matching replacement key.</p></div>
+		<?php endif; ?>
+
+		<div class="asr-bridge-panel-section asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Account" data-dmr-network="<?php echo asrSettingsH(strtolower((string)($bridge['dmrNetwork'] ?? 'tgif'))); ?>"<?php echo ($cardType === 'standard' && $mode === 'dmr' && strtolower((string)($bridge['dmrNetwork'] ?? 'tgif')) === 'tgif') ? '' : ' hidden'; ?>>
+			<?php asrSettingsRenderTgifAccount(); ?>
+		</div>
 
 
 		<div class="asr-bridge-panel-section asr-standard-bridge-settings" data-bridge-tab-label="Link Recovery"<?php echo $cardType === 'standard' ? '' : ' hidden'; ?>>
@@ -2737,26 +2996,46 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 <?php
 }
 
-function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = []) {
+function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = [], $activeNetwork = '') {
 	$byMode = [];
 	$modeLabels = ['dmr'=>'DMR','ysf'=>'YSF','p25'=>'P25','nxdn'=>'NXDN','m17'=>'M17'];
+	$rowsByMode = [];
 	foreach((array)$bridges as $bridge) {
-		if(is_array($bridge)) $byMode[asrSettingsBridgeMode($bridge)] = $bridge;
+		if(!is_array($bridge)) continue;
+		$byMode[asrSettingsBridgeMode($bridge)] = $bridge;
+		$rowsByMode[asrSettingsBridgeMode($bridge)][] = $bridge;
 	}
 	$installedLabels = array_values(array_intersect_key($modeLabels, $byMode));
 ?>
 	<div class="asr-unified-net-bridge-settings asr-bridge-order-item">
-		<div class="asr-unified-net-bridge-header"><span><strong class="asr-bridge-panel-name">Net Bridge</strong><span>Shared node 1999 · <?php echo asrSettingsH(implode(' · ', $installedLabels)); ?><?php echo isset($byMode[$activeMode]) ? ' · Active: ' . asrSettingsH(strtoupper($activeMode)) : ''; ?></span></span><?php asrSettingsBridgeOrderControls(false, false); ?></div>
+		<?php
+			$netProblems = [];
+			foreach((array)$bridges as $netCheck) {
+				if(!is_array($netCheck)) continue;
+				$why = $activeMode !== 'dmr'
+					? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.'
+					: asrSettingsNetRemovalProblem($bridges, $bridges, $netCheck, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []);
+				if($why !== '') $netProblems[] = $why;
+			}
+			$netRemoveReason = $netProblems ? $netProblems[0] : '';
+			?>
+		<div class="asr-unified-net-bridge-header"><span><strong class="asr-bridge-panel-name">Net Bridge</strong><span>Shared node 1999 · <?php echo asrSettingsH(implode(' · ', $installedLabels)); ?><?php echo isset($byMode[$activeMode]) ? ' · Active: ' . asrSettingsH(strtoupper($activeMode)) : ''; ?></span></span><?php asrSettingsBridgeOrderControls(false, false, $netRemoveReason); ?>
+		</div>
+		<div class="asr-net-remove-actions" style="margin:8px 0"><button type="button" class="asr-net-remove-all asr-bridge-delete-style"<?php echo $netRemoveReason !== '' ? ' disabled title="' . asrSettingsH($netRemoveReason) . '"' : ''; ?>>Remove Net Bridge</button></div>
+		<?php if($netRemoveReason !== ''): ?><p class="asr-settings-inline-note asr-bridge-removal-reason">Remove Net Bridge is unavailable: <?php echo asrSettingsH($netRemoveReason); ?></p><?php endif; ?>
 		<p class="asr-settings-inline-note">One private transport is shared by the installed modes. Only the selected dashboard mode runs; each installed mode keeps its own destination.</p>
 		<div class="asr-net-bridge-reset" data-net-bridge-reset>
 			<button type="button" data-net-bridge-reset-button>Reset Net Bridge runtime</button>
 			<span data-net-bridge-reset-status role="status">Disconnects the current digital session, restarts only the Net Bridge services, and restores node 1999. Saved modes, credentials, and other bridges are preserved.</span>
 		</div>
-		<?php foreach($modeLabels as $mode => $label): if(empty($byMode[$mode])) continue; ?>
-		<details class="asr-net-mode-settings"><summary><?php echo $label; ?> configuration</summary>
-			<?php asrSettingsBridgePanel($byMode[$mode], $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
-                $activeMode === 'dmr' && asrSettingsSoleNetDmr($bridges)); ?>
+		<?php foreach($modeLabels as $mode => $label): if(empty($rowsByMode[$mode])) continue; ?>
+		<?php foreach($rowsByMode[$mode] as $netRow): $netTitle = count($rowsByMode[$mode]) > 1 ? trim((string)($netRow['title'] ?? '')) : ''; ?>
+		<?php $rowWhy = $activeMode !== 'dmr' ? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.' : asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []); if($rowWhy === '' && $activeMode === 'dmr') $rowWhy = asrSettingsNetActiveRemovalProblem($bridges, $bridges, $netRow, $activeNetwork); ?>
+		<details class="asr-net-mode-settings"><summary><span><?php echo $netTitle !== '' ? asrSettingsH($netTitle) : $label . ' configuration'; ?></span> <button type="button" class="asr-net-row-remove asr-bridge-delete-style"<?php echo $rowWhy !== '' ? ' disabled title="' . asrSettingsH($rowWhy) . '"' : ''; ?>>Remove</button><?php if($rowWhy !== ''): ?> <small class="asr-net-row-remove-reason"><?php echo asrSettingsH(asrSettingsNetRemovalShort($rowWhy)); ?></small><?php endif; ?></summary>
+			<?php asrSettingsBridgePanel($netRow, $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
+                $activeMode === 'dmr' && $rowWhy === ''); ?>
 		</details>
+		<?php endforeach; ?>
 		<?php endforeach; ?>
 	</div>
 <?php
@@ -3114,10 +3393,94 @@ function asrSettingsNetBridgeResetPayload(&$error) {
 	return ['confirmation' => $confirmation];
 }
 
+// Issue 866: changing the number of a saved bridge. Returns the moves
+// {bridgeId: newNode}, or null with a plain $error when one is not allowed.
+function asrSettingsRenumberMoves($existingBridges, $nextBridges, &$error) {
+	$error = '';
+	$before = [];
+	foreach((array)$existingBridges as $row) {
+		if(is_array($row) && (string)($row['id'] ?? '') !== '') $before[(string)$row['id']] = $row;
+	}
+	$moves = [];
+	foreach((array)$nextBridges as $row) {
+		$id = is_array($row) ? (string)($row['id'] ?? '') : '';
+		if($id === '' || !isset($before[$id])) continue;
+		$old = (string)($before[$id]['node'] ?? '');
+		$new = (string)($row['node'] ?? '');
+		if($old === $new) continue;
+		$label = asrSettingsBridgeLabel($before[$id]);
+		$mode = asrSettingsBridgeMode($before[$id]);
+		if(($before[$id]['cardType'] ?? 'standard') !== 'standard' || $old === '1999') {
+			$error = '“' . $label . '”: the Net Bridge number is fixed at 1999. Nothing was saved.';
+			return null;
+		}
+		if(!in_array($mode, ['dmr','ysf','p25','nxdn','m17','dstar'], true)) {
+			$error = '“' . $label . '”: ' . ($mode === 'zello' ? 'Zello cannot be renumbered here. Remove it and install it again on the new number.'
+				: ($mode === 'beacon' ? 'Use the Beacon setup wizard to change the Beacon number.' : 'this bridge type cannot be renumbered yet.'))
+				. ' Nothing was saved.';
+			return null;
+		}
+		$moves[$id] = $new;
+	}
+	return $moves;
+}
+
+// Plan, then apply, in one helper call each. Returns true when nothing to do or done.
+function asrSettingsApplyRenumber($moves, &$error) {
+	$error = '';
+	if(!$moves) return true;
+	$plan = asrSettingsRunBridgeSetup('bridge-renumber-plan', ['moves' => $moves], $error);
+	if(!is_array($plan) || empty($plan['ok']) || !is_string($plan['digest'] ?? null)) {
+		if($error === '') $error = 'The new bridge numbers could not be checked.';
+		$error .= ' Nothing was saved.';
+		return false;
+	}
+	$done = asrSettingsRunBridgeSetup('bridge-renumber', ['moves' => $moves, 'planDigest' => $plan['digest']], $error);
+	if(!is_array($done) || empty($done['ok'])) {
+		if($error === '') $error = 'The bridge numbers were not changed.';
+		return false;
+	}
+	return true;
+}
+
+// Zello on a Docker node needs host support (issue #891). The host installer
+// writes a root-owned capability file once its broker can run Zello; until
+// then (or on an older host) the choice stays greyed out.
+function asrSettingsZelloUnavailable() {
+	if(@filetype('/run/allscan-reimagined-host/bridge-setup.sock') !== 'socket') return false;
+	$path = '/etc/allscan-reimagined/host-capabilities.json';
+	$info = @stat($path);
+	if(!is_array($info) || is_link($path) || ($info['mode'] & 0170000) !== 0100000 || (int)$info['uid'] !== 0
+		|| ($info['mode'] & 0022) !== 0 || (int)$info['size'] > 4096) return true;
+	$data = json_decode((string)@file_get_contents($path), true);
+	return !(is_array($data) && (int)($data['zello'] ?? 0) >= 1);
+}
+
+// Docker nodes: the install and removal journals stay root-only on the host, out
+// of the web container's sight. The host broker answers a plain yes/no (never the
+// journal's contents). Fails closed: an unreadable answer counts as unfinished.
+function asrSettingsZelloPendingOnHost() {
+	if(@filetype('/run/allscan-reimagined-host/bridge-setup.sock') !== 'socket') return false;
+	$helper = '/usr/local/sbin/allscan-reimagined-zello-dashboard';
+	if(!is_executable($helper) || asrSettingsZelloUnavailable()) return false;
+	$caps = json_decode((string)@file_get_contents('/etc/allscan-reimagined/host-capabilities.json'), true);
+	if(!is_array($caps) || (int)($caps['zelloPending'] ?? 0) < 1) return false; // older host: cannot ask
+	$output = [];
+	$code = 1;
+	@exec('sudo -n ' . escapeshellarg($helper) . ' --pending 2>/dev/null', $output, $code);
+	if($code !== 0) return true;
+	return trim(implode("\n", $output)) !== 'no';
+}
+
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
 	$error = '';
+	if(strpos((string)$action, 'zello-') === 0 && asrSettingsZelloUnavailable()) {
+		$error = 'Zello is not available on Docker nodes yet. Nothing was installed or changed.';
+		$diagnostic = ['stage' => 'zello_unavailable_on_docker'];
+		return null;
+	}
 	$diagnostic = ['stage' => 'privileged_helper_not_executed'];
-	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'ambe-sticks', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
+	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'ambe-sticks', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update', 'bridge-renumber-plan', 'bridge-renumber'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
 	if(!function_exists('proc_open') || !is_executable(ASR_BRIDGE_SETUP_HELPER)) { $error = 'Bridge setup helper is not installed.'; return null; }
 	$hostSocket = '/run/allscan-reimagined-host/bridge-setup.sock';
 	$command = @filetype($hostSocket) === 'socket'
@@ -3206,7 +3569,16 @@ if($setupDmrIdDefault < 1 || $setupDmrIdDefault > 9999999) {
 }
 $currentAsrVersion = defined('ASR_REIMAGINED_VERSION_LABEL') ? ASR_REIMAGINED_VERSION_LABEL : 'Current ASR version';
 $rollbackListError = '';
-$rollbackCandidates = asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError);
+$rollbackContainerMode = asrSettingsContainerUpdateMode();
+$rollbackContainerOffer = null;
+if($rollbackContainerMode) {
+	// The updater check takes a few seconds: only run it when this section is shown.
+	if(!$modernSettings || $modernSettingsSection === 'system')
+		$rollbackContainerOffer = asrSettingsContainerRollbackOffer($rollbackListError);
+	$rollbackCandidates = [];
+} else {
+	$rollbackCandidates = asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError);
+}
 $rollbackCandidateById = [];
 foreach($rollbackCandidates as $candidate)
 	$rollbackCandidateById[$candidate['id']] = $candidate;
@@ -3361,6 +3733,7 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 		elseif($mode === 'beacon') $payload = asrSettingsBeaconSetupPayload($asrAction === 'beacon-install', $error);
 		elseif($mode === 'dstar') $payload = asrSettingsDStarSetupPayload($error);
 		else $payload = asrSettingsDigitalSetupPayload($mode, $error);
+		if($error === '' && str_ends_with((string)$asrAction, '-install')) $error = asrSettingsInstallLimitError($payload);
 		$helperDiagnostic = null;
 		$payload['_requestId'] = $requestId;
 		$result = $error === '' ? asrSettingsRunBridgeSetup($asrAction, $payload, $error, $helperDiagnostic) : null;
@@ -3525,16 +3898,22 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 			$deletionPlan = $isBridgeSave && $saveError === '' ? asrSettingsValidateDeletionPlan(
 				$existingBridges, $bridges,
 				(string)($_POST['bridgeDeletionConfirmations'] ?? ''),
-				$bridgeLifecyclePreviews, $saveError
+				$bridgeLifecyclePreviews, $saveError, (string)($config['netBridgeDmrNetwork'] ?? '')
 			) : null;
 			if($saveError === '' && is_array($deletionPlan)) {
-				foreach($deletionPlan['queue'] as $request) {
+				foreach(asrSettingsOrderDeletionQueue($deletionPlan['queue'], $existingBridges, (string)($config['netBridgeDmrNetwork'] ?? '')) as $request) {
 					$queueError = '';
 					if(!asrSettingsQueueBridgeDeletion($request, $queueError)) {
-						$saveError = $queueError;
+						$failedName = '';
+						foreach($existingBridges as $existingRow) if(is_array($existingRow) && ($existingRow['id'] ?? '') === ($request['bridgeId'] ?? '')) $failedName = asrSettingsBridgeLabel($existingRow);
+						$saveError = ($failedName !== '' ? '“' . $failedName . '”: ' : '') . $queueError;
 						break;
 					}
 				}
+			}
+			if($isBridgeSave && $saveError === '') {
+				$renumberMoves = asrSettingsRenumberMoves($existingBridges, $bridges, $saveError);
+				if($saveError === '' && $renumberMoves) asrSettingsApplyRenumber($renumberMoves, $saveError);
 			}
 			if($saveError !== '') {
 				$config = asrSettingsReadConfig();
@@ -3636,6 +4015,21 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 	}
 }
 
+// A successful save answers with a redirect back to Settings, so a refresh cannot offer to send the old form again.
+// The success message travels in a one-minute cookie that this page reads once and clears.
+if(!empty($saveOk) && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !headers_sent()) {
+	$prgTarget = (string)($_SERVER['REQUEST_URI'] ?? '');
+	if($prgTarget === '' || $prgTarget[0] !== '/' || strpos($prgTarget, '//') === 0 || preg_match('/[\r\n\\\\]/', $prgTarget))
+		$prgTarget = '?section=' . rawurlencode((string)($modernSettingsSection ?? 'bridges'));
+	$prgSecure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+	setcookie('asr_settings_saved', '1', ['expires' => time() + 60, 'path' => '/', 'secure' => $prgSecure, 'httponly' => true, 'samesite' => 'Lax']);
+	header('Location: ' . $prgTarget, true, 303);
+	exit;
+}
+if(($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && ($_COOKIE['asr_settings_saved'] ?? '') === '1') {
+	$saveOk = true;
+	if(!headers_sent()) setcookie('asr_settings_saved', '', ['expires' => time() - 3600, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+}
 $modernCanSave = !$modernSettings || in_array($modernSettingsSection, ['appearance', 'bridges', 'lookup', 'access'], true);
 $modernSaveLabels = [
 	'appearance' => 'Save Appearance Settings',
@@ -3661,6 +4055,9 @@ if(!empty($saveOk)) {
 }
 if(!empty($saveError))
 	errMsg($saveError);
+// PHP drops the whole form when a request is over post_max_size; say so instead of reverting silently.
+if(($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0)
+	errMsg('Nothing was saved: the upload was too large for this node. Use a smaller image.');
 if(!empty($ysfImportOk))
 	okMsg($ysfImportOk);
 if(!empty($ysfImportError))
@@ -3761,7 +4158,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	<input type="hidden" name="ysfImportCsrf" value="<?php echo asrSettingsH($rollbackCsrfToken); ?>">
 	<input type="hidden" name="settingsSaveCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
 	<input type="hidden" name="settingsAction" value="save-settings">
-	<input id="asrBridgeDeletionConfirmations" type="hidden" name="bridgeDeletionConfirmations" value="[]">
+	<input id="asrBridgeDeletionConfirmations" type="hidden" name="bridgeDeletionConfirmations" value="[]" autocomplete="off">
 	<p class="asr-reimagined-submit asr-reimagined-submit-top"<?php echo $modernCanSave ? '' : ' hidden'; ?>>
 		<input type="submit" name="Submit" value="<?php echo asrSettingsH($settingsSaveLabel); ?>">
 		<span>This action saves changes in the current Settings category.</span>
@@ -3782,7 +4179,42 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			<input id="headerLogoUpload" name="headerLogoUpload" type="file" accept="image/png,image/jpeg,image/webp">
 		</div>
 		<p class="asr-settings-inline-note">Header title can use {CALLSIGN} and {NODE}, such as {CALLSIGN} | Node {NODE}.</p>
-		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 1 MB.</p>
+		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 8 MB. Large images are automatically shrunk so the page loads fast.</p>
+		<script>
+		// Shrink a large logo in the browser before upload (nodes have no PHP GD and cap uploads at 2 MB).
+		(function() {
+			var input = document.getElementById('headerLogoUpload');
+			if(!input) return;
+			input.addEventListener('change', function() {
+				var file = input.files && input.files[0];
+				input.setCustomValidity('');
+				if(!file) return;
+				if(file.size > 8 * 1024 * 1024) { input.value = ''; alert('Header logo must be 8 MB or smaller.'); return; }
+				if(!window.createImageBitmap || !window.DataTransfer) return;
+				var done = function() { input.setCustomValidity(''); };
+				var refuse = function(message) { input.value = ''; done(); alert(message); };
+				var tooBig = 'This image could not be shrunk. Use an image under 2 MB.';
+				input.setCustomValidity('Still shrinking the image. Try again in a moment.');
+				createImageBitmap(file).then(function(image) {
+					var scale = Math.min(1, 512 / Math.max(image.width, image.height));
+					if(scale === 1 && file.size <= 262144) return done();
+					var canvas = document.createElement('canvas');
+					canvas.width = Math.max(1, Math.round(image.width * scale));
+					canvas.height = Math.max(1, Math.round(image.height * scale));
+					canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+					canvas.toBlob(function(blob) {
+						if(blob && blob.size < file.size && input.files[0] === file) {
+							var transfer = new DataTransfer();
+							transfer.items.add(new File([blob], 'header-logo.' + blob.type.split('/')[1], {type: blob.type}));
+							input.files = transfer.files;
+						}
+						if(input.files[0] && input.files[0].size > 2 * 1024 * 1024) return refuse(tooBig);
+						done();
+					}, file.type, 0.85);
+				}).catch(function() { refuse('That file could not be read as an image. Use a PNG, JPEG, or WebP.'); });
+			});
+		})();
+		</script>
 		<label class="asr-settings-check asr-option-row">
 			<input id="asrStickyHeader" type="checkbox" checked disabled>
 			<span><strong>Enable Sticky Header</strong><small>Keep the dashboard header visible while scrolling. Saved to your account only.</small><small id="asrStickyHeaderStatus" role="status"></small></span>
@@ -3811,7 +4243,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<div class="asr-bridge-settings-table">
 			<?php foreach($bridgeDisplayRows as $displayRow): ?>
 				<?php if(!empty($displayRow['unifiedNetBridge'])): ?>
-					<?php asrSettingsUnifiedNetBridgePanel($netBridgeRows, strtolower((string)($config['netBridgeMode'] ?? '')), $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews); ?>
+					<?php asrSettingsUnifiedNetBridgePanel($netBridgeRows, strtolower((string)($config['netBridgeMode'] ?? '')), $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews, (string)($config['netBridgeDmrNetwork'] ?? '')); ?>
 				<?php else: ?>
 					<?php asrSettingsBridgePanel($displayRow['bridge'], $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews); ?>
 				<?php endif; ?>
@@ -3821,13 +4253,14 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<p id="asr-bridge-order-status" class="asr-visually-hidden" aria-live="polite"></p>
 
 		<button class="asr-setup-bridge-button" type="button"<?php echo $bridgeSetupAvailable ? '' : ' hidden'; ?>>+ Add Bridge</button>
+		<button class="asr-setup-dmr-net-button" type="button"<?php echo $bridgeSetupAvailable ? '' : ' hidden'; ?>>+ Add Another DMR Network</button>
 		<button class="asr-add-bridge-button" type="button">Add Manually Configured Bridge</button>
 		<div class="asr-bridge-setup-panel" data-bridge-setup-panel hidden>
 			<strong>Bridge Setup Wizard</strong>
 			<p class="asr-settings-inline-note">Guided ASL3 provisioning uses Detect → Plan → Validate → Backup → Apply → Verify → Commit. Existing Asterisk configuration is protected and failed changes are rolled back.</p>
 			<div class="asr-bridge-fields-grid">
-				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select form="asrBridgeSetupControls" data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="dstar">D-Star (USB AMBE stick)</option><option value="zello">Zello</option><option value="beacon">Beacon (QSO One)</option></select></label>
-				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select form="asrBridgeSetupControls" data-bridge-setup-path><option value="standard">Standard Bridge</option></select></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
+				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select form="asrBridgeSetupControls" data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="dstar">D-Star (USB AMBE stick)</option><option value="zello"<?php echo asrSettingsZelloUnavailable() ? ' disabled' : ''; ?>>Zello<?php echo asrSettingsZelloUnavailable() ? ' (not available on Docker nodes yet)' : ''; ?></option><option value="beacon">Beacon (QSO One)</option></select></label>
+				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select form="asrBridgeSetupControls" data-bridge-setup-path><option value="standard">Standard Bridge</option><option value="net">Net Bridge (shared, node 1999)</option></select><small class="asr-field-help" data-bridge-setup-path-note hidden></small></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
 				<label class="asr-setup-field asr-setup-field-wide"><span>Card Title <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-title type="text" maxlength="80" placeholder="Generated automatically"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-node-field hidden><span>Private Bridge Node <small>(advanced override)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-node type="text" inputmode="numeric" pattern="[0-9]+" maxlength="7" placeholder="Automatic"><small>Leave blank and ASR allocates an unused private node automatically.</small></label>
 				<input form="asrBridgeSetupControls" data-bridge-setup-id type="hidden" value="m17">
@@ -3880,9 +4313,9 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 					<fieldset data-net-mode-fields="m17"><legend>M17</legend><label><span>Reflector</span><input form="asrBridgeSetupControls" type="text" data-net-m17-reflector maxlength="7" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Reflector'] ?? ''); ?>"></label><label><span>Module</span><input form="asrBridgeSetupControls" type="text" data-net-m17-module maxlength="1" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Module'] ?? 'A'); ?>"></label><label><span>Host</span><input form="asrBridgeSetupControls" type="text" data-net-m17-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Host'] ?? ''); ?>"></label><label><span>Port</span><input form="asrBridgeSetupControls" data-net-m17-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Port'] ?? '17000'); ?>"></label></fieldset>
 				</div>
 			</div>
-			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note">Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
+			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note" data-bridge-restart-note>Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
 			<div class="asr-settings-actions"><button form="asrBridgeSetupControls" type="button" data-bridge-setup-preview>Check Setup</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-cancel>Cancel</button></div>
-			<div data-bridge-setup-output aria-live="polite" hidden></div>
+			<div class="asr-bridge-setup-status" data-bridge-setup-output aria-live="polite" hidden></div>
 		</div>
 		<p class="asr-settings-inline-note">After saving bridge changes, refresh the main ASR page. If an old name remains, perform a hard refresh: Ctrl+Shift+R on Windows/Linux or Command+Shift+R on Mac. On a phone, close the ASR tab and reopen it.</p>
 		<p class="asr-settings-help-action"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-cards')); ?>">Open Full Reimagined Help</a></p>
@@ -4047,8 +4480,11 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<div class="asr-rollback-controls">
 			<label for="asrRollbackSelect">
 				<span>Previous Version</span>
-				<select id="asrRollbackSelect"<?php echo empty($rollbackCandidates) ? ' disabled' : ''; ?>>
+				<select id="asrRollbackSelect"<?php echo (empty($rollbackCandidates) && !$rollbackContainerOffer) ? ' disabled' : ''; ?>>
 					<option value="">Select a previous version</option>
+					<?php if($rollbackContainerOffer): ?>
+						<option value="container" data-version="<?php echo asrSettingsH($rollbackContainerOffer['label']); ?>"><?php echo asrSettingsH($rollbackContainerOffer['label']); ?></option>
+					<?php endif; ?>
 					<?php foreach($rollbackCandidates as $candidate): ?>
 						<option value="<?php echo asrSettingsH($candidate['id']); ?>" data-version="<?php echo asrSettingsH($candidate['label']); ?>"><?php echo asrSettingsH($candidate['label']); ?></option>
 					<?php endforeach; ?>
@@ -4058,7 +4494,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		</div>
 		<?php if($rollbackListError): ?>
 			<p class="asr-rollback-status"><?php echo asrSettingsH($rollbackListError); ?></p>
-		<?php elseif(empty($rollbackCandidates)): ?>
+		<?php elseif(empty($rollbackCandidates) && !$rollbackContainerOffer): ?>
 			<p class="asr-rollback-status">No valid previous ASR versions are currently available.</p>
 		<?php endif; ?>
 
@@ -4083,7 +4519,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	<div class="asr-settings-modal-card asr-bridge-editor-modal-card"><header><div><span class="asr-settings-eyebrow">Bridge configuration</span><h2 id="asrBridgeEditorTitle">Configure Bridge</h2></div><button type="button" class="asr-modal-close" aria-label="Close bridge editor">×</button></header><div class="asr-settings-modal-body" data-bridge-editor-host></div><footer><span class="asr-modal-save-scope">Saves every unsaved change on the Bridges page.</span><button type="button" data-bridge-cancel>Cancel</button><button type="submit" form="asrReimaginedSettingsForm" name="Submit" value="<?php echo SAVE_REIMAGINED_SETTINGS; ?>" class="asr-primary-action">Save All Bridge Changes</button></footer></div>
 </div>
 <div id="asrBridgeHelpDialog" class="asr-settings-modal" role="dialog" aria-modal="true" aria-labelledby="asrBridgeHelpTitle" hidden>
-	<div class="asr-settings-modal-card"><header><h2 id="asrBridgeHelpTitle">Bridge Setup Help</h2><button type="button" class="asr-modal-close" aria-label="Close bridge setup help">×</button></header><div class="asr-settings-modal-body asr-help-modal-content"><section><h3>Before adding a bridge</h3><p>Use Add Bridge for a guided managed installation; ASR allocates the private node and ports, previews the changes, installs the runtime, verifies it, and rolls back a failed apply. Add Existing Bridge Card is only for software that is already installed and working.</p></section><div class="asr-mode-help-grid"><section><h3>DMR</h3><p>Pick the DMR network in the guided setup (TGIF, System X, AmComm, VKDMR, FreeDMR, DMR+ or custom). Each DMR bridge keeps its own network, server and password. Enter the actual audio talkgroup in the guided DMR setup. Rerun Standard DMR/TGIF setup to change it; Session Talkgroup changes only the displayed TGIF roster.</p></section><section><h3>YSF</h3><p>You need the exact published reflector name, five-digit ID, host, and port, such as US-KE7WIL-YSF. Import a host list only for a tunable YSF Net Bridge.</p></section><section><h3>P25 and NXDN</h3><p>You need the numeric destination or talkgroup assigned by that network. ASR manages controls only when the gateway backend is installed and verified.</p></section><section><h3>M17</h3><p>You need a reflector such as M17-WIL and its one-letter module. Host and port normally come from the reflector operator or installer.</p></section><section><h3>D-Star</h3><p>You need a USB AMBE stick (for example a DVMEGA DVstick-30 or ThumbDV) plugged into this node, a reflector such as XLX307, XRF757, DCS006 or REF030, its module letter and its address. REF reflectors also need a callsign registered for D-Star. If the stick is unplugged, the bridge card says so and audio resumes when it is plugged back in.</p></section><section><h3>QSO One Beacon</h3><p>Use an authorized QSO One link key or official installer command. ASR runs the official installer, never retains the key, and asks separately before activation or an Asterisk restart.</p></section><section><h3>Zello</h3><p>ASR can manage an authorized external Zello runtime using a dedicated account and developer credentials. The runtime is not bundled. Never use the same account in two active clients.</p></section></div><section><h3>Standard, Net, and display-only</h3><p>A Standard bridge stays on one destination. A Net Bridge lets you select only the modes you need and switch among those installed modes; only one runs at a time. Display-only means ASR monitors an externally installed service but does not operate it.</p></section><p><a href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-setup')); ?>" target="_blank" rel="noopener noreferrer">Open detailed setup reference in a new tab</a></p></div></div>
+	<div class="asr-settings-modal-card"><header><h2 id="asrBridgeHelpTitle">Bridge Setup Help</h2><button type="button" class="asr-modal-close" aria-label="Close bridge setup help">×</button></header><div class="asr-settings-modal-body asr-help-modal-content"><section><h3>Before adding a bridge</h3><p>Use Add Bridge for a guided managed installation; ASR allocates the private node and ports, previews the changes, installs the runtime, verifies it, and rolls back a failed apply. Add Existing Bridge Card is only for software that is already installed and working.</p></section><div class="asr-mode-help-grid"><section><h3>DMR</h3><p>Pick the DMR network in the guided setup (TGIF, System X, AmComm, VKDMR, FreeDMR, DMR+ or custom). Each DMR bridge keeps its own network, server and password. Enter the actual audio talkgroup in the guided DMR setup. Rerun Standard DMR/TGIF setup to change it; Session Talkgroup changes only the displayed TGIF roster.</p></section><section><h3>YSF</h3><p>You need the exact published reflector name, five-digit ID, host, and port, such as US-KE7WIL-YSF. Import a host list only for a tunable YSF Net Bridge.</p></section><section><h3>P25 and NXDN</h3><p>You need the numeric destination or talkgroup assigned by that network. ASR manages controls only when the gateway backend is installed and verified.</p></section><section><h3>M17</h3><p>You need a reflector such as M17-WIL and its one-letter module. Host and port normally come from the reflector operator or installer.</p></section><section><h3>D-Star</h3><p>You need a USB AMBE stick (for example a DVMEGA DVstick-30 or ThumbDV) plugged into this node, a reflector such as XLX307, XRF757, DCS006 or REF030, its module letter and its address. REF reflectors also need a callsign registered for D-Star. If the stick is unplugged, the bridge card says so and audio resumes when it is plugged back in.</p></section><section><h3>QSO One Beacon</h3><p>Use an authorized QSO One link key or official installer command. ASR runs the official installer, never retains the key, and asks separately before activation or an Asterisk restart.</p></section><section><h3>Zello</h3><p>ASR can manage an authorized external Zello runtime using a dedicated account and developer credentials. The runtime is not bundled. Never use the same account in two active clients. The Developer Issuer and Developer Private Key come from your developer account on Zello's developer site (developers.zello.com): create or open your developer credentials there, copy the issuer value, and paste the private key (the PEM text that starts with BEGIN PRIVATE KEY). The username, password and channel are the dedicated Zello bridge account's own. On a Docker node the Zello choice stays greyed out until the host has been updated once by an administrator; after that it works like any other node.</p></section></div><section><h3>Standard, Net, and display-only</h3><p>A Standard bridge stays on one destination. A Net Bridge lets you select only the modes you need and switch among those installed modes; only one runs at a time. Display-only means ASR monitors an externally installed service but does not operate it.</p></section><p><a href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-setup')); ?>" target="_blank" rel="noopener noreferrer">Open detailed setup reference in a new tab</a></p></div></div>
 </div>
 <div id="asrAdminDialog" class="asr-settings-modal" role="dialog" aria-modal="true" aria-labelledby="asrAdminDialogTitle" hidden>
 	<div class="asr-settings-modal-card asr-admin-modal-card"><header><h2 id="asrAdminDialogTitle">Administrator Tool</h2><button type="button" class="asr-modal-close" aria-label="Close administrator tool">×</button></header><div class="asr-settings-modal-body" data-admin-modal-body></div></div>
@@ -4229,11 +4665,46 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	var beaconDownloadApproved = false;
 	var setupLastRequestId = '';
 	var deletionConfirmations = document.getElementById('asrBridgeDeletionConfirmations');
+	if(deletionConfirmations) {
+		// A browser may bring back an earlier page's hidden value; confirmations only ever come from this page.
+		deletionConfirmations.value = '[]';
+		if(form) form.addEventListener('submit', function() {
+			var kept = [];
+			try { kept = JSON.parse(deletionConfirmations.value || '[]'); } catch(error) { kept = []; }
+			var present = {};
+			Array.prototype.forEach.call(document.querySelectorAll('[data-saved-bridge-id]'), function(row) {
+				present[(row.getAttribute('data-saved-bridge-id') || '').trim()] = true;
+			});
+			deletionConfirmations.value = JSON.stringify(kept.filter(function(item) { return item && !present[item.bridgeId]; }));
+		}, true);
+	}
+	// Send the bridge rows as one JSON field. A long list has more fields than
+	// the server will take (1000), and anything past that is silently dropped.
+	var bridgeRowsSubmitting = false;
+	if(form) {
+		form.addEventListener('submit', function() {
+			bridgeRowsSubmitting = true;
+			setTimeout(function() { bridgeRowsSubmitting = false; }, 0);
+		}, true);
+		form.addEventListener('formdata', function(event) {
+			if(!bridgeRowsSubmitting || !event.formData) return;
+			var data = event.formData, entries = [], fields = {};
+			data.forEach(function(value, key) { entries.push([key, value]); });
+			entries.forEach(function(entry) {
+				if(!/^bridge[A-Za-z0-9]+\[\]$/.test(entry[0]) || typeof entry[1] !== 'string') return;
+				var name = entry[0].slice(0, -2);
+				(fields[name] = fields[name] || []).push(entry[1]);
+			});
+			Object.keys(fields).forEach(function(name) { data.delete(name + '[]'); });
+			data.set('bridgeRowsJson', JSON.stringify({rows: (fields.bridgeId || []).length, fields: fields}));
+		});
+	}
 	var orderStatus = document.getElementById('asr-bridge-order-status');
 	var draggedBridgeRow = null;
-	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '16', 10) : 16;
+	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '100', 10) : 100;
 	var diagnosticsLoaded = false;
 	var rollbackSelect = document.getElementById('asrRollbackSelect');
+	var rollbackContainerMode = <?php echo $rollbackContainerMode ? 'true' : 'false'; ?>;
 	var rollbackReview = document.getElementById('asrRollbackReview');
 	var rollbackForm = document.getElementById('asrRollbackForm');
 	var rollbackId = document.getElementById('asrRollbackId');
@@ -4329,7 +4800,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var name = row ? row.querySelector('.asr-bridge-panel-name') : null;
 		return name && name.textContent.trim() ? name.textContent.trim() : 'Bridge';
 	}
-	function confirmBridgeDeletion(row) {
+	window.asrPendingRemovalNames = window.asrPendingRemovalNames || [];
+	function confirmBridgeDeletion(row, silent) {
 		var savedId = row ? (row.getAttribute('data-saved-bridge-id') || '').trim() : '';
 		if(!savedId) return true;
 		var ownershipState = (row.getAttribute('data-ownership-state') || 'unknown').trim();
@@ -4349,7 +4821,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		} else {
 			message += 'ASR WILL REMOVE:\n• This ASR card and ASR-generated card status/cache data\n\nASR WILL NOT TOUCH:\n• External/manual bridge services\n• Asterisk configuration\n• Files and directories\n• Firewall rules and ports\n• Shared software and system packages\n\nASR has no ownership manifest, so it will not assume ownership of any matching resource.';
 		}
-		if(!window.confirm(message)) return false;
+		if(!silent && !window.confirm(message)) return false;
 		if(deletionConfirmations) {
 			var values = [];
 			try { values = JSON.parse(deletionConfirmations.value || '[]'); } catch(error) { values = []; }
@@ -4423,6 +4895,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var backend = row.querySelector('select[name="bridgeBackendMode[]"]');
 			var standardSettings = row.querySelector('.asr-standard-bridge-settings');
 			var tgifSettings = row.querySelector('.asr-standard-dmr-tgif');
+			var dmrEditSettings = row.querySelector('.asr-standard-dmr-edit');
 			var backendChoice = row.querySelector('.asr-backend-choice-section');
 			var destinationSettings = row.querySelector('.asr-destination-permission-section');
 			var dmrSettings = row.querySelector('.asr-dmr-net-settings');
@@ -4443,7 +4916,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var isNextDigitalMode = currentMode === 'p25' || currentMode === 'nxdn' || currentMode === 'm17';
 			var isManaged = !backend || backend.value === 'managed' || !isStandard;
 			if(standardSettings) standardSettings.hidden = !isStandard;
-			if(tgifSettings) tgifSettings.hidden = !isStandard || currentMode !== 'dmr';
+			if(tgifSettings) tgifSettings.hidden = !isStandard || currentMode !== 'dmr' || (tgifSettings.getAttribute('data-dmr-network') || 'tgif') !== 'tgif';
+			if(dmrEditSettings) dmrEditSettings.hidden = !isStandard || currentMode !== 'dmr';
 			if(backendChoice) backendChoice.hidden = !isStandard || !isNextDigitalMode;
 			if(destinationSettings) destinationSettings.hidden = !(!isStandard || (isNextDigitalMode && isManaged));
 			if(!isStandard || currentMode === 'beacon') {
@@ -4520,13 +4994,20 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		});
 		table.addEventListener('dragover', function (event) {
 			if(!draggedBridgeRow) return;
-			var target = event.target && event.target.closest ? event.target.closest('.asr-bridge-order-item') : null;
-			if(!target || target === draggedBridgeRow) return;
+			// Accept the drop everywhere over the list (gaps and the dragged card itself) so it never snaps back.
 			event.preventDefault();
 			if(event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+			// Scroll the page while dragging near its top or bottom edge.
+			if(event.clientY < 80) window.scrollBy(0, -Math.ceil((80 - event.clientY) / 4) - 4);
+			else if(event.clientY > window.innerHeight - 80) window.scrollBy(0, Math.ceil((event.clientY - (window.innerHeight - 80)) / 4) + 4);
+			var target = event.target && event.target.closest ? event.target.closest('.asr-bridge-order-item') : null;
+			if(!target || target === draggedBridgeRow || target.parentNode !== table) return;
 			var bounds = target.getBoundingClientRect();
-			var insertAfter = event.clientY > bounds.top + bounds.height / 2;
-			table.insertBefore(draggedBridgeRow, insertAfter ? target.nextElementSibling : target);
+			var mid = bounds.top + bounds.height / 2;
+			// Move only once the pointer passes the middle of the card it is moving past: stable for cards of different heights.
+			var targetIsAbove = !!(target.compareDocumentPosition(draggedBridgeRow) & Node.DOCUMENT_POSITION_FOLLOWING);
+			if(targetIsAbove ? event.clientY >= mid : event.clientY <= mid) return;
+			table.insertBefore(draggedBridgeRow, targetIsAbove ? target : target.nextElementSibling);
 			updateBridgeOrderControls();
 		});
 		table.addEventListener('drop', function (event) {
@@ -4656,7 +5137,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	function selectedRollbackOption() {
 		if(!rollbackSelect || rollbackSelect.selectedIndex < 1) return null;
 		var option = rollbackSelect.options[rollbackSelect.selectedIndex];
-		if(!option || !/^\d{8}-\d{6}$/.test(option.value)) return null;
+		if(!option || !(/^\d{8}-\d{6}$/.test(option.value) || (rollbackContainerMode && option.value === 'container'))) return null;
 		return option;
 	}
 	function updateRollbackButton() {
@@ -4750,6 +5231,62 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		};
 		poll();
 	}
+	function containerRollbackFailed(message) {
+		rollbackInProgress = false;
+		closeRollbackDialog();
+		if(rollbackConfirm) { rollbackConfirm.disabled = false; rollbackConfirm.textContent = 'Confirm Rollback'; }
+		updateRollbackButton();
+		setRollbackProgress('failed', 'ROLLBACK COULD NOT START', message);
+	}
+	function pollContainerRollback(jobId) {
+		var attempts = 0;
+		var poll = function () {
+			attempts++;
+			fetch(asrBase + '/asr-api.php?action=update-job-status&jobId=' + encodeURIComponent(jobId), { credentials: 'same-origin', cache: 'no-store' })
+				.then(function (response) { return response.json().then(function (payload) { return { ok: response.ok, payload: payload || {} }; }); })
+				.then(function (result) {
+					var payload = result.payload;
+					var state = payload.state ? String(payload.state) : '';
+					// An error answer (login expired, busy, updater down) is a failed check, not progress.
+					if(state !== 'failed' && (!result.ok || payload.ok === false || !state)) throw new Error('status unavailable');
+					if(state === 'complete') { showRollbackCompleteDialog(); return; }
+					if(state === 'failed') {
+						rollbackInProgress = false;
+						setRollbackProgress('failed', 'ROLLBACK FAILED', 'The rollback did not finish. Reopen ASR and check the installed version before trying again.');
+						return;
+					}
+					setRollbackProgress('running', 'ROLLBACK IN PROGRESS — DO NOT LEAVE THIS PAGE', 'Keep this page open while ASR goes back to ' + (rollbackQueuedVersion || 'the previous version') + '. ASR will be briefly unavailable.');
+					window.setTimeout(poll, 2000);
+				})
+				.catch(function () {
+					// The container restarts during a rollback, so a few failed checks are expected.
+					if(attempts < 450) window.setTimeout(poll, 2000);
+					else setRollbackProgress('failed', 'ROLLBACK STATUS COULD NOT BE CONFIRMED', 'Reopen ASR and verify the installed version before trying another rollback.');
+				});
+		};
+		poll();
+	}
+	function startContainerRollback() {
+		var option = selectedRollbackOption();
+		rollbackQueuedVersion = option ? (option.getAttribute('data-version') || option.textContent || '') : '';
+		rollbackConfirm.disabled = true;
+		rollbackConfirm.textContent = 'Starting Rollback…';
+		if(rollbackReview) rollbackReview.disabled = true;
+		fetch(asrBase + '/asr-api.php?action=update-rollback', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'X-ASR-Requested-With': 'asr-update-control' } })
+			.then(function (response) { return response.json().then(function (payload) { return { ok: response.ok, payload: payload || {} }; }); })
+			.then(function (result) {
+				var jobId = String(result.payload.jobId || '');
+				if(!result.ok || result.payload.ok === false || !/^\d{8}-\d{6}-[a-f0-9]{8}$/.test(jobId))
+					throw new Error(result.payload.error || 'The rollback could not be started.');
+				rollbackInProgress = true;
+				closeRollbackDialog();
+				setRollbackProgress('queued', 'ROLLBACK IN PROGRESS — DO NOT LEAVE THIS PAGE', 'Keep this page open. Do not close it, reload it, use the browser Back button, or navigate elsewhere while the safety backup begins.');
+				pollContainerRollback(jobId);
+			})
+			.catch(function (error) {
+				containerRollbackFailed(error && error.message ? error.message : 'The rollback could not be started.');
+			});
+	}
 	if(rollbackSelect)
 		rollbackSelect.addEventListener('change', updateRollbackButton);
 	if(rollbackReview)
@@ -4769,6 +5306,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	});
 	if(rollbackConfirm) {
 		rollbackConfirm.addEventListener('click', function () {
+			if(rollbackContainerMode && pendingRollbackId === 'container') {
+				startContainerRollback();
+				return;
+			}
 			if(!rollbackForm || !rollbackId || !rollbackConfirmation || !/^\d{8}-\d{6}$/.test(pendingRollbackId))
 				return;
 			rollbackId.value = pendingRollbackId;
@@ -4884,12 +5425,50 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				return;
 			}
 		}
+		if(event.target && event.target.classList.contains('asr-bridge-open-removal')) {
+			var zrow = event.target.closest('.asr-bridge-settings-row');
+			var ztoggle = zrow ? zrow.querySelector('.asr-bridge-toggle') : null;
+			if(ztoggle && ztoggle.getAttribute('aria-expanded') !== 'true') ztoggle.click();
+			var zbody = zrow && (zrow._asrEditorBody || zrow.querySelector('.asr-bridge-panel-body'));
+			var zcheck = zbody ? zbody.querySelector('[data-zello-retire-preview]') : null;
+			if(zcheck) { zcheck.scrollIntoView({block: 'center'}); zcheck.focus(); }
+			return;
+		}
+		if(event.target && event.target.classList.contains('asr-net-row-remove')) {
+			event.preventDefault();
+			var rowDetails = event.target.closest('.asr-net-mode-settings');
+			var innerRemove = rowDetails ? rowDetails.querySelector('.asr-net-mode-settings-row .asr-bridge-delete') : null;
+			if(innerRemove && !event.target.disabled) innerRemove.click();
+			return;
+		}
+		if(event.target && event.target.classList.contains('asr-net-remove-all')) {
+			event.preventDefault();
+			var netGroup = event.target.closest('.asr-unified-net-bridge-settings');
+			var netRows = netGroup ? Array.prototype.slice.call(netGroup.querySelectorAll('.asr-net-mode-settings-row')) : [];
+			if(event.target.disabled || !netRows.length) return;
+			var listed = netRows.map(function(netRow) { return '• ' + bridgeRowName(netRow); }).join('\n');
+			var everything = 'Remove the whole Net Bridge?\n\nASR WILL REMOVE after Save:\n' + listed +
+				'\n• Net Bridge node 1999 and its AllStar settings\n• The DMR services, files and saved logins ASR created for these networks\n\nASR WILL NOT TOUCH:\n• Other bridges (Zello, Beacon and the rest)\n• Your main AllStar node\n\nNothing is removed until you press Save All Bridge Changes.';
+			if(!window.confirm(everything)) return;
+			var allOk = netRows.every(function(netRow) { return confirmBridgeDeletion(netRow, true); });
+			if(!allOk) return;
+			netRows.forEach(function(netRow) {
+				if(window.asrPendingRemovalNames) window.asrPendingRemovalNames.push(bridgeRowName(netRow));
+				var panel = netRow.closest('.asr-net-mode-settings');
+				if(panel) panel.remove(); else netRow.remove();
+			});
+			if(netGroup && !netGroup.querySelector('.asr-net-mode-settings-row')) netGroup.remove();
+			updateAddButton();
+			updateBridgeOrderControls();
+			return;
+		}
 		if(event.target && event.target.classList.contains('asr-bridge-delete')) {
 			var row = event.target.closest('.asr-bridge-settings-row, .asr-net-mode-settings-row');
 			var beaconBody = row && (row._asrEditorBody || row.querySelector('.asr-bridge-panel-body'));
 			var beaconRemove = beaconBody && beaconBody.querySelector('[data-beacon-lifecycle="remove"]');
 			if(beaconRemove) { beaconRemove.click(); return; }
             if(row && !event.target.disabled && confirmBridgeDeletion(row)) {
+                if(row.getAttribute('data-saved-bridge-id')) window.asrPendingRemovalNames.push(bridgeRowName(row));
                 var group = row.closest('.asr-unified-net-bridge-settings');
                 var modePanel = row.closest('.asr-net-mode-settings');
                 if(modePanel) modePanel.remove(); else row.remove();
@@ -4920,10 +5499,17 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var isUnifiedNet = mode === 'net_bridge';
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
+		// Net Bridge is not offered for TGIF or non-DMR; settle the Bridge Type first so the ID and default title follow it.
+		if(setupPath && path === 'net' && (mode !== 'dmr' || dmrNetwork === 'tgif')) { setupPath.value = 'standard'; path = 'standard'; }
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork + (path === 'net' ? '_net' : '') : '')).toLowerCase();
-		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR Bridge' : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
+		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? (function(t) { return path === 'net' ? t + ' Net Bridge' : (/dmr/i.test(t) ? t + ' Bridge' : t + ' DMR Bridge'); })(setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text) : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
-			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
+			if(netOption) netOption.disabled = mode !== 'dmr' || dmrNetwork === 'tgif';
+			var pathNote = document.querySelector('[data-bridge-setup-path-note]');
+			if(pathNote) {
+				pathNote.textContent = netOption && netOption.disabled ? (mode === 'dmr' ? 'Net Bridge is greyed out because TGIF already has its Net Bridge. Pick another DMR network to add a Net Bridge for it.' : 'Net Bridge is only offered here for DMR networks other than TGIF.') : '';
+				pathNote.hidden = pathNote.textContent === '';
+			}
 			if(netOption && netOption.disabled && path === 'net') { setupPath.value = 'standard'; path = 'standard'; }
 		}
 		var isM17 = mode === 'm17';
@@ -4989,6 +5575,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupPlanDigest = '';
 		if(setupInstall) setupInstall.disabled = true;
 		if(setupOutput) setupOutput.textContent = '';
+		setBridgeSetupState('');
 		var unifiedFields = document.querySelector('[data-net-bridge-setup]');
 		if(unifiedFields) unifiedFields.hidden = !isUnifiedNet;
 		if(isUnifiedNet) updateNetModeSelection();
@@ -5046,6 +5633,40 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupPanel.hidden = false;
 		setupPanel.scrollIntoView({block:'start'});
 	})();
+	// "Add Another DMR Network": opens the setup form on DMR + Net Bridge with the first network that has no Net Bridge yet.
+	(function() {
+		var button = document.querySelector('.asr-setup-dmr-net-button');
+		if(!button || !setupPanel || !setupMode || !setupPath || !setupDmrNetwork) return;
+		var allOnNetNote = document.createElement('small');
+		allOnNetNote.className = 'asr-field-help asr-add-net-note'; allOnNetNote.hidden = true;
+		allOnNetNote.textContent = 'All DMR networks are already on your Net Bridge.';
+		var manualButton = button.parentNode.querySelector('.asr-add-bridge-button');
+		button.parentNode.insertBefore(allOnNetNote, manualButton ? manualButton.nextSibling : button.nextSibling);
+		function netToAdd() {
+			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
+			var pick = null;
+			Array.prototype.forEach.call(setupDmrNetwork.options, function(option) {
+				if(!pick && option.value !== 'tgif' && installed.indexOf('dmr_' + option.value + '_net') === -1) pick = option.value;
+			});
+			return pick;
+		}
+		function refreshAddNet() { var left = !!netToAdd(); button.disabled = !left; allOnNetNote.hidden = left; }
+		refreshAddNet();
+		// Removing a Net network on this page frees it up to be added again before saving.
+		document.addEventListener('click', function() { setTimeout(refreshAddNet, 50); });
+		button.addEventListener('click', function() {
+			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
+			var pick = netToAdd();
+			if(!pick) return;
+			delete setupPanel.dataset.editingManagedDmr;
+			setupMode.value = 'dmr'; setupDmrNetwork.value = pick;
+			setupPath.value = 'net';
+			if(setupTitle) delete setupTitle.dataset.userEdited;
+			updateSetupMode();
+			setupPanel.hidden = false;
+			setupPanel.scrollIntoView({block:'start'});
+		});
+	})();
 	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { if(bridgeInstallInProgress) return; setupPanel.hidden = true; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; });
 	document.querySelectorAll('[data-dmr-security-maintenance]').forEach(function(panel) {
 		var button = panel.querySelector('[data-dmr-security-update]');
@@ -5090,6 +5711,37 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				.finally(function() { button.disabled = false; });
 		});
 	});
+	// Status colors and the spinner come from data-state (#880); the text always says it too.
+	function setBridgeSetupState(state) {
+		if(!setupOutput) return;
+		if(state) setupOutput.setAttribute('data-state', state); else setupOutput.removeAttribute('data-state');
+	}
+	// A finished install reloads Settings, so keep its result for the next page.
+	var bridgeInstallResultKey = 'asrBridgeInstallResult';
+	function saveBridgeInstallResult(label, node) {
+		try { window.sessionStorage.setItem(bridgeInstallResultKey, JSON.stringify({label:String(label), node:String(node), at:Date.now()})); } catch(error) {}
+	}
+	function showSavedBridgeInstallResult() {
+		var saved = null;
+		try { saved = JSON.parse(window.sessionStorage.getItem(bridgeInstallResultKey) || 'null'); window.sessionStorage.removeItem(bridgeInstallResultKey); } catch(error) { return; }
+		if(!saved || !/[?&]asrSetupRefresh=/.test(window.location.search) || Date.now() - saved.at > 120000) return;
+		var input = Array.prototype.filter.call(document.querySelectorAll('input[name="bridgeNode[]"]'), function(field) { return field.value === saved.node; })[0];
+		var card = input ? input.closest('.asr-bridge-settings-row, .asr-unified-net-bridge-settings') : null;
+		var target = card || document.querySelector('.asr-bridge-settings-table');
+		if(!target) return;
+		var section = target.closest('.asr-settings-section');
+		if(section && section.classList.contains('is-collapsed')) setSectionExpanded(section, true);
+		var banner = document.createElement('div');
+		banner.className = 'asr-bridge-setup-status';
+		banner.setAttribute('data-state', 'success');
+		banner.setAttribute('data-bridge-install-result', '');
+		banner.setAttribute('role', 'status');
+		banner.textContent = saved.label + ' bridge installed on node ' + saved.node + '.';
+		target.parentNode.insertBefore(banner, card || target);
+		banner.scrollIntoView({block:'center'});
+	}
+	if(document.readyState === 'complete') showSavedBridgeInstallResult();
+	else window.addEventListener('load', showSavedBridgeInstallResult);
 	function renderBridgeSetupError(error, fallback) {
 		if(!setupOutput) return;
 		setupOutput.hidden = false;
@@ -5099,6 +5751,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var runtime = error && error.runtimeDiagnostic && error.runtimeDiagnostic.classification
 			? '\nRuntime diagnosis: ' + error.runtimeDiagnostic.classification.replace(/_/g, ' ') : '';
 		setupOutput.textContent = 'Installation failed' + stage + ':\n' + (error && error.message ? error.message : fallback) + runtime;
+		setBridgeSetupState('failed');
+		if(setupOutput.scrollIntoView) setupOutput.scrollIntoView({block:'nearest'});
 		if(setupInstall) {
 			setupInstall.hidden = false;
 			setupInstall.disabled = !/^[a-f0-9]{64}$/.test(setupPlanDigest);
@@ -5240,7 +5894,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var token = form ? form.querySelector('input[name="settingsSaveCsrf"]') : null;
 		values.set('settingsSaveCsrf', token ? token.value : '');
 		values.set('setupBridgeRole', currentSetupPath() === 'net' ? 'net' : 'standard');
-		values.set('setupBridgePath', currentSetupPath());
+		values.set('setupBridgePath', 'standard'); // Net or Standard is carried by setupBridgeRole
 		values.set('setupManagedEdit', setupPanel && setupPanel.dataset.editingManagedDmr === '1' ? '1' : '0');
 		// Callsign belongs to the node, not the bridge form. Always send the server-derived node callsign.
 		if(setupCallsign && <?php echo $setupCallsignDefault === 'SCRATCH' ? 'false' : 'true'; ?>) setupCallsign.value = <?php echo json_encode($setupCallsignDefault, JSON_UNESCAPED_SLASHES); ?>;
@@ -5269,6 +5923,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(setupOutput) setupOutput.hidden = false;
 		var modeLabel = currentSetupMode() === 'dstar' ? 'D-Star' : currentSetupMode().toUpperCase();
 		setupOutput.removeAttribute('role');
+		setBridgeSetupState('running');
 		if(action.endsWith('-plan')) setupOutput.textContent = 'Detecting this ASL3 system and validating the ' + modeLabel + ' installation plan…'; else if(action === 'beacon-install') setupOutput.textContent = beaconPreview && beaconPreview.vendorActivationPending ? 'Activating Beacon and verifying AllStar transport…' : 'Downloading and installing the authorized Beacon runtime…'; else setupOutput.textContent = 'Installing the ' + modeLabel + ' bridge. This may compile pinned software; DO NOT CLOSE THIS PAGE…';
 		requestDispatched = true;
 		return fetch(window.location.href.split('#')[0], {
@@ -5288,6 +5943,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	}
 	function renderBridgeSetupPlan(result) {
 		if(setupOutput) setupOutput.hidden = false;
+		setBridgeSetupState('');
 		var mode = currentSetupMode();
 		var label = mode.toUpperCase();
 		var ports = result.ports || {};
@@ -5351,7 +6007,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	if(setupInstall && setupOutput) setupInstall.addEventListener('click', function () {
 		if(bridgeSettingsReloadRequired || bridgeInstallInProgress) return;
 		if(settingsSnapshot() !== initialSettingsSnapshot) {
-			window.alert('Save or discard unrelated Settings changes before installing a bridge.');
+			var pendingNames = window.asrPendingRemovalNames || [];
+			window.alert(pendingNames.length
+				? 'Finish the pending change first. Waiting to be removed: ' + pendingNames.map(function(n) { return '“' + n + '”'; }).join(', ') + '.\n\nPress Save All Bridge Changes to remove it, then add the new bridge.'
+				: 'Finish the pending change first. Some Settings on this page were changed but not saved.\n\nPress Save All Bridge Changes (or reload Settings to discard), then add the new bridge.');
 			return;
 		}
 		var mode = currentSetupMode();
@@ -5395,6 +6054,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
             if(mode === 'beacon' && result.vendorStageOnly === true) {
                 setupPlanDigest = '';
                 setupOutput.textContent = 'Official Beacon runtime installed. Checking the local transport before activation…';
+                setBridgeSetupState('running');
                 function sameBeaconSetup() {
                     return currentSetupMode() === 'beacon' && currentSetupPath() === 'standard' &&
                         setupFields.setupBridgeNode.value === startingBeaconNode &&
@@ -5417,6 +6077,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
                 if(!beaconRestartApproved) {
                     bridgeInstallInProgress = false;
                     setupOutput.textContent = 'Beacon runtime installed; activation deferred. Click Install Bridge when ready to restart Asterisk.';
+                    setBridgeSetupState('');
                     if(setupPreview) setupPreview.disabled = false;
                     if(setupInstall) setupInstall.disabled = false;
                     return null;
@@ -5431,11 +6092,13 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
             if(mode === 'beacon' && result.vendorStageOnly === true) throw new Error('Unexpected Beacon stage response; review setup before retrying.');
 			var qualification = mode === 'beacon' ? 'Beacon installation saved; verify the room connection and two-way audio on the dashboard.' : 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
 			setupOutput.textContent = label + ' bridge installation committed successfully.\nBridge node: ' + result.bridgeNode +
-				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
+				'\n\n' + qualification + ' The bridge is already saved: you do not need to press Save All Bridge Changes. Reload Settings to view the new bridge card.';
 			if(mode === 'dmr' && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
 			if(mode === 'beacon' && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 			if(mode === 'zello') { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
+			setBridgeSetupState('success');
+			saveBridgeInstallResult(label, result.bridgeNode);
 			setupPlanDigest = '';
 			bridgeSettingsReloadRequired = true;
 			if(setupInstall) setupInstall.disabled = true;

@@ -337,13 +337,31 @@ def exercise_public_candidate(up, root: Path) -> None:
             except up.UpdateError:return
             raise AssertionError("Unqualified public candidate accepted")
         assert check()["consumerMarkers"]==markers
-        veto(None);veto(dict(offer,sha256="b"*64));veto(files={worker.name:b"old worker"})
+        veto(None);veto(dict(offer,sha256="b"*64));veto(files={worker.name:b"old worker"});veto(files={})
+        newer=worker_bytes+b"\n# newer release\n"
+        assert check(files={worker.name:newer})["consumerMarkers"]==markers
+        line=f"\nRECOVERY_CONTRACT = {up.RECOVERY_CONTRACT}\n".encode();assert newer.count(line)==1
+        veto(files={worker.name:newer.replace(line,f"\nRECOVERY_CONTRACT = {up.RECOVERY_CONTRACT+1}\n".encode())})
+        veto(files={worker.name:newer.replace(line,b"\n")})
         unit.write_bytes(unit_bytes.replace(up.PUBLIC_ECHOLINK_STOP_POLICY,b"",1));veto();unit.write_bytes(unit_bytes)
         first=producer/up.ECHOLINK_DOCKER_FILES[0];original=first.read_bytes();first.write_bytes(b"modified");veto();first.write_bytes(original)
         hold.return_value={"foreign":True};veto();hold.return_value=None
         svc.return_value=dict(state,NRestarts="1");veto();svc.return_value=state
         sandbox.side_effect=up.UpdateError("read-only");veto();sandbox.side_effect=None
         assert check()["hold"]["sha256"]==offer["sha256"]
+
+
+def exercise_recovery_contract(up):
+    """Changing how recovery state is written or read needs a deliberate review."""
+    import hashlib, inspect as source_of
+    names = ("write_transaction", "read_transaction", "recover_transaction",
+             "validate_public_authority_hold", "validate_public_authority_record",
+             "validate_echolink_snapshot_record", "backup_host_helpers", "read_host_backup",
+             "restore_host_helpers", "create_backup", "restore_backup")
+    digest = hashlib.sha256("".join(source_of.getsource(getattr(up, n)) for n in names).encode()).hexdigest()
+    assert (up.RECOVERY_CONTRACT, digest) == (1, "34301cdd07f57031edc0180a6be3bd989c14de137c204842052ac9acee6e90c0"), (  # #891: additive "zello" backup location kind; older backups still restore
+        f"Recovery state handling changed ({digest}). If an older worker's journal or backup can no longer "
+        "be recovered, raise RECOVERY_CONTRACT; then update this pin.")
 
 
 def exercise_public_admission(up, root):
@@ -838,6 +856,7 @@ def main() -> int:
         exercise_public_completion(up)
         exercise_public_failure_evidence(up)
         exercise_public_activity(up)
+        exercise_recovery_contract(up)
         exercise_public_admission(up,root)
         exercise_public_write_access(up,root)
         exercise_clear_resolved_failed_units(up,root)
@@ -1299,7 +1318,7 @@ def main() -> int:
         control = root / "control"
         host.mkdir(mode=0o755); control.mkdir(mode=0o755); (host / "bridge-relays").mkdir(mode=0o755)
         stage = root / "host-stage"
-        with mock.patch.object(up, "HOST_DEST", host), mock.patch.object(up, "CONTROL_DEST", control), mock.patch.object(up, "STANDARD_ACTIVITY_UNIT", root / "fixture-publisher.service"):
+        with mock.patch.object(up, "HOST_DEST", host), mock.patch.object(up, "CONTROL_DEST", control), mock.patch.object(up, "ZELLO_DIR", host / "zello-isolated"), mock.patch.object(up, "STANDARD_ACTIVITY_UNIT", root / "fixture-publisher.service"):
             inventory = up.host_inventory()
             installer = stage / "payload/scripts/asr-container-host-install.py"
             installer.parent.mkdir(parents=True, exist_ok=True)

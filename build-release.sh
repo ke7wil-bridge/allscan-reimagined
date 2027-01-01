@@ -203,9 +203,11 @@ python3 "$ROOT/scripts/asr-bridge-setup-dmr-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-dmr-net-self-test.py"
 python3 "$ROOT/scripts/asr-dmr-network-self-test.py"
 python3 "$ROOT/scripts/asr-connect-announcements-self-test.py"
+python3 "$ROOT/scripts/asr-bridge-renumber-self-test.py"
 python3 "$ROOT/scripts/asr-retired-reflector-absence-self-test.py"
 python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
+node "$ROOT/scripts/asr-net-bridge-mode-order-self-test.mjs"
 node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs"
 # Exercise both Beacon activation paths on every supported Settings controller.
 for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09 1.10 1.14; do
@@ -267,6 +269,7 @@ python3 "$ROOT/scripts/asr-version-drift-self-test.py"
 python3 "$ROOT/scripts/asr-config-export-self-test.py"
 node "$ROOT/scripts/asr-config-backup-browser-self-test.mjs"
 python3 "$ROOT/scripts/asr-apache-listeners.py" self-test
+python3 "$ROOT/scripts/asr-docker-trust-proxy.py" self-test
 python3 "$ROOT/scripts/asr-standard-bridge-repair.py" --self-test
 python3 "$ROOT/scripts/asr-patch-html-nullability.py" --self-test
 TMPDIR=$(python3 -c 'import os; print(os.path.realpath("/tmp"))') \
@@ -366,12 +369,19 @@ run_misc() (
 python3 "$ROOT/scripts/asr-test-inventory-self-test.py"
 python3 "$ROOT/scripts/asr-hub-voip-sysctl-self-test.py"
 python3 "$ROOT/scripts/asr-zello-state-retention-self-test.py"
+python3 "$ROOT/scripts/asr-zello-egress-container-self-test.py"
+python3 "$ROOT/scripts/asr-zello-container-network-self-test.py"
+python3 "$ROOT/scripts/asr-zello-docker-lifecycle-self-test.py"
+python3 "$ROOT/scripts/asr-zello-docker-broker-self-test.py"
+python3 "$ROOT/scripts/asr-zello-updater-self-test.py"
 php -d zend.assertions=1 -d assert.exception=1 "$ROOT/scripts/asr-performance-contract-self-test.php"
+php "$ROOT/scripts/asr-dmr-net-status-calls-self-test.php"
 php "$ROOT/scripts/asr-cpu-temperature-self-test.php"
 python3 "$ROOT/scripts/asr-authoritative-feed-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-core-self-test.py"
 python3 "$ROOT/scripts/asr-integrity-master-version-self-test.py"
 python3 "$ROOT/scripts/asr-issue-154-settings-permissions-self-test.py"
+python3 "$ROOT/scripts/asr-settings-container-rollback-self-test.py"
 python3 "$ROOT/scripts/asr-low-memory-recovery-self-test.py"
 python3 "$ROOT/scripts/asr-managed-dmr-net-control-self-test.py"
 python3 "$ROOT/scripts/asr-dmr-net-networks-self-test.py"
@@ -576,12 +586,13 @@ install -m 755 scripts/asr-release-check.py "$STAGE/payload/scripts/asr-release-
 install -m 755 scripts/asr-rollback.py "$STAGE/payload/scripts/asr-rollback.py"
 install -m 755 scripts/asr-passkeys.py "$STAGE/payload/scripts/asr-passkeys.py"
 install -m 755 scripts/asr-performance-contract-self-test.php "$STAGE/payload/scripts/asr-performance-contract-self-test.php"
+install -m 755 scripts/asr-dmr-net-status-calls-self-test.php "$STAGE/payload/scripts/asr-dmr-net-status-calls-self-test.php"
 install -m 755 scripts/asr-cpu-temperature-self-test.php "$STAGE/payload/scripts/asr-cpu-temperature-self-test.php"
 install -m 755 scripts/asr-installer-rollback-self-test.py "$STAGE/payload/scripts/asr-installer-rollback-self-test.py"
 install -m 755 scripts/asr-reapply-apache-self-test.py "$STAGE/payload/scripts/asr-reapply-apache-self-test.py"
 install -m 755 scripts/asr-bridge-control.py "$STAGE/payload/scripts/asr-bridge-control.py"
 install -m 755 scripts/asr-managed-dmr-net-control.py "$STAGE/payload/scripts/asr-managed-dmr-net-control.py"
-for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-ambe-usb-server.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-network-migrate.py asr-dmr-network-self-test.py asr-connect-announcements.py asr-connect-announcements-self-test.py asr-dmr-standalone-admin-adapter.py asr-dmr-net-networks.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-beacon-control.py asr-beacon-global-ban.py; do
+for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-bridge-renumber.py asr-bridge-renumber-self-test.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-ambe-usb-server.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-network-migrate.py asr-dmr-network-self-test.py asr-connect-announcements.py asr-connect-announcements-self-test.py asr-dmr-standalone-admin-adapter.py asr-dmr-net-networks.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-beacon-control.py asr-beacon-global-ban.py; do
   install -m 755 "scripts/$setup_script" "$STAGE/payload/scripts/$setup_script"
 done
 # ASR-owned isolated runtime support only; no third-party images or source.
@@ -595,7 +606,7 @@ done
 for beacon_unit in allscan-reimagined-beacon-update-check.service allscan-reimagined-beacon-update-check.timer allscan-reimagined-beacon-runtime-update.service allscan-reimagined-beacon-runtime-update.timer allscan-reimagined-beacon-update-notify.service asr-beacon-update-check.sysusers.conf; do
   install -D -m 644 "scripts/systemd/$beacon_unit" "$STAGE/payload/scripts/systemd/$beacon_unit"
 done
-for container_script in asr-maintenance-coordinator.py asr-maintenance-adapters.py asr-maintenance-writer.py asr-maintenance-reboot-proof.py asr-maintenance-m17-adapter.py asr-maintenance-m17-proof.py asr-maintenance-status.py asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
+for container_script in asr-maintenance-coordinator.py asr-maintenance-adapters.py asr-maintenance-writer.py asr-maintenance-reboot-proof.py asr-maintenance-m17-adapter.py asr-maintenance-m17-proof.py asr-maintenance-status.py asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-container-zello-dashboard.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
   install -m 755 "scripts/$container_script" "$STAGE/payload/scripts/$container_script"
 done
 install -m 755 scripts/asr-container-provisioning-self-test.py "$STAGE/payload/scripts/asr-container-provisioning-self-test.py"

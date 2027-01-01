@@ -24,6 +24,12 @@ The browser API requires an authenticated AllScan administrator. State-changing 
 
 The host updater accepts only the fixed GitHub release assets already enforced by the native updater. It verifies the companion SHA-256, validates the archive, requires a packaged container Dockerfile, and derives the Compose project/service/config files from Docker labels on the uniquely configured ASR container.
 
+### Host files that come with an update
+
+The browser update installs every host helper the new release lists (the host broker, the bridge setup, renumber and endpoint-inventory helpers, and so on), publishes the broker last, and checks each file before it finishes. A Docker node updated this way needs no separate host install for new features such as bridge renumbering or the endpoint inventory.
+
+A node that was hand-built, or updated another way (for example a private image that cannot use the browser update), needs an administrator to run the host install once first. Until then those features are unavailable: Bridge diagnostics shows the endpoint inventory as "unavailable" (never "no conflicts"), and a bridge number change cannot be made (the page shows an error and nothing is changed).
+
 ### Administrator-only private candidates
 
 A reviewed private candidate can be installed only through the host command line. It is never accepted from the browser, broker protocol, a URL, or an image name supplied by PHP. The administrator must authorize the exact archive digest, packaged version, local image tag, and immutable image ID. The updater copies the archive into its root-owned cache, validates it with the normal release stager, and rechecks both archive and image identity in the worker before downtime.
@@ -86,6 +92,12 @@ For an already-running radio node, use `--preserve-bridge-runtime` to install th
 
 Before that command, update the deployment's Compose service to the `ASR_IMAGE`/`ASR_UPDATE_MODE` form above and set `ASR_UPDATE_MODE=container` in its protected host `.env`. The installer records the exact web and Asterisk container identities, persistent mount roots, and authorized web UID in `/etc/allscan-reimagined/container-provisioning.json`; installs the broker/updater and root worker unit; and restarts the broker socket. This is a host mutation and requires a fresh backup, rollback plan, and action-time approval.
 
+### Live status and the host broker
+
+The host broker accepts a few requests at a time (`MaxConnections` in the socket unit). Anything the page polls must not go through it. The `allscan-reimagined-standard-dmr-activity.service` host publisher writes bridge activity and, when Zello is installed, `zello-dashboard.json` into `/run/allscan-reimagined-bridge-control`, and the web container reads those files. The API asks the broker for the Zello snapshot only when the host has not published that file.
+
+If a bridge service status can't be read, the card keeps its last known result for 60 seconds. After that it shows a warning without a Repair button. Only a proven fault, such as a stopped service, shows OFFLINE and Repair Bridge. Recent Zello talkers stay listed when a sample is late; live state needs a sample less than 1 second old.
+
 ### Schema 2: legacy Last Talker migration (qualification candidate)
 
 Before the first upgrade that introduces durable Last Talker history, the host must already run the verified schema-2 updater. Schema-1 workers reject the schema-2 archive before downtime; a browser upgrade alone cannot install this prerequisite. Use the verified archive's administrator bootstrap path with a reviewed backup and inactive manual EchoLink authority service. The host must have an explicitly configured `ASR_NODE_NUMBER` and an unmounted `/run/allscan-reimagined` in the original web container; alternate runtime mounts require separate administrator migration.
@@ -133,6 +145,10 @@ The follow-up guard rejects private updates before downtime unless the exact ded
 The directory bind is a proposed contract, not an installed migration or permission to activate authority. A single-file bind is prohibited because unlinking its host source leaves the mounted inode authorized. With the dedicated directory bind, removing the marker on the host is visible immediately in the running container; adding it again is a new explicit authorization and must never be performed by the updater, recovery service, installer, or container. Before removal, stop and disable the producer, confirm no private update or recovery transaction is pending, remove the consumer marker, verify it is absent inside the container and the feed is invalid, then remove the managed-logging and producer markers. Restore global module debug and the dedicated logger to the pre-service state before invoking the inactive-only service remover. The remover may delete only its unchanged recorded inventory; retain the dedicated directory, updater backups, transaction records, and previous image until acceptance and rollback review are complete.
 
 Authorization lifecycle acceptance requires all of the following on the exact reviewed package: opt-in observed without container recreation; revocation observed without container recreation; both candidate and previous-image recreation preserve only the current host authorization state; handled and boot recovery do not create or re-arm a marker; a failed producer remains disarmed; removal leaves the unit absent/inactive, the feed invalid, global debug zero, and no dedicated logger channel or open descriptor; and a subsequent public update still refuses any residual service or host marker. Offline updater and disposable Docker evidence can qualify the mechanics, but installed removal, boot recovery, and logger restoration remain live owner gates.
+
+### Updater changes on 641890
+
+A public update on 641890 may replace the host updater with a different one only when the release's updater declares the same `RECOVERY_CONTRACT` as the installed one, so either can recover an interrupted job. Raise the number when an older updater could no longer read or restore the newer one's journal or backups; such a release needs the reviewed host reapply first. Updaters up to rc.1.1 require byte-identical files, so moving one of them to a release with a changed updater also needs that reapply once.
 
 ### Separate recovery procedure for the existing 641890 EchoLink authority
 

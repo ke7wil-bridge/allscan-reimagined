@@ -74,24 +74,29 @@ NETWORKS: dict[str, dict[str, Any]] = {
              "capabilities": {"kick": "native", "ban": "native", "roster": "native",
                               "staticTalkgroups": "native", "netBridge": "supported"}},
     "freedmr": {"label": "FreeDMR", "host": None, "port": 62031,
-                "defaultPassword": "passw0rd", "options": True, "defaultEssid": None,
+                "defaultPassword": "passw0rd", "options": True, "defaultEssid": 11,
                 "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "dmrplus": {"label": "DMR+ / IPSC2", "host": None, "port": 55555,
-                "defaultPassword": "PASSWORD", "options": True, "defaultEssid": None,
+                "defaultPassword": "PASSWORD", "options": True, "defaultEssid": 12,
                 "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "systemx": {"label": "System X (FreeSTAR)", "host": None, "port": 62031,
-                "defaultPassword": None, "options": True, "defaultEssid": None,
+                "defaultPassword": None, "options": True, "defaultEssid": 13,
                 "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "amcomm": {"label": "AmComm", "host": None, "port": 62031,
-               "defaultPassword": None, "options": True, "defaultEssid": None,
+               "defaultPassword": None, "options": True, "defaultEssid": 14,
                "roles": ("standard",), "capabilities": LOCAL_ONLY},
-    "vkdmr": {"label": "VKDMR", "host": None, "port": 62031,
-              "defaultPassword": None, "options": True, "defaultEssid": None,
+    "vkdmr": {"label": "VKDMR", "host": "hot.vkdmr.com", "port": 55555,
+              "defaultPassword": "PASSWORD", "options": True, "defaultEssid": 15,
               "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "custom": {"label": "Custom DMR Network", "host": None, "port": 62031,
-               "defaultPassword": None, "options": True, "defaultEssid": None,
+               "defaultPassword": None, "options": True, "defaultEssid": 16,
                "roles": ("standard",), "capabilities": LOCAL_ONLY},
 }
+
+
+# Options DMR+ and VKDMR need so a link to a talkgroup drops after 15 minutes of silence.
+DEFAULT_OPTIONS = {"dmrplus": "StartRef=4000;RelinkTime=15;UserLink=1;",
+                   "vkdmr": "StartRef=4000;RelinkTime=15;UserLink=1;"}
 
 
 def _enable_net_bridge_adapters() -> None:
@@ -192,8 +197,10 @@ def network_id(dmr_id: int, essid: int | None, network: str = "tgif") -> int:
             raise PlanError("six-digit repeater DMR IDs must not use a TGIF hotspot ESSID")
         return dmr_id
     if essid is None:
-        # TGIF has always used ESSID 01 for a seven-digit ID; other
-        # networks accept the bare subscriber ID unless one is entered.
+        # TGIF has always used ESSID 01 for a seven-digit ID. Every other
+        # network gets its own default ESSID: the bare subscriber ID would
+        # equal the Analog_Bridge subscriber ID, which that program refuses
+        # to start with ("Repeater ID can not be the same as subscriber ID").
         essid = network_profile(network)["defaultEssid"]
         if essid is None:
             return dmr_id
@@ -210,6 +217,9 @@ def validate(value: DmrSettings) -> DmrSettings:
     network = value.network.strip().lower()
     host = value.master_host.strip().lower()
     title = value.title.strip()
+    # A network with one published server (VKDMR) fills it in when the form sent none.
+    if network == "vkdmr" and (not host or host == "tgif.network"):
+        host = NETWORKS["vkdmr"]["host"]
     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", bridge_id):
         raise PlanError("invalid bridge ID")
     if not re.fullmatch(r"[A-Z0-9]{3,10}", callsign) or not re.search(r"[A-Z]", callsign) or not re.search(r"[0-9]", callsign):
@@ -218,6 +228,8 @@ def validate(value: DmrSettings) -> DmrSettings:
     if value.bridge_role in {"standard", "net"} and value.bridge_role not in profile["roles"]:
         raise PlanError(f"the DMR Net Bridge is available only on TGIF, not {profile['label']}")
     options = str(value.options or "").strip()
+    if not options and network in DEFAULT_OPTIONS:
+        options = DEFAULT_OPTIONS[network]
     if options and not profile["options"]:
         raise PlanError(f"{profile['label']} does not accept MMDVM options; manage talkgroups on the network")
     if options and (len(options) > 300 or not OPTIONS_RE.fullmatch(options)):

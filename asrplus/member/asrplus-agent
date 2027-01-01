@@ -23,6 +23,7 @@ import fcntl
 import io
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 import re
 import signal
@@ -57,6 +58,7 @@ from asrplus_command_integrity import (
 
 TALKER_HEARTBEAT_SECONDS = 5
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
+ROLLBACK_ACTIONS = frozenset({"asr-rollback-start", "asr-rollback-observe"})
 CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "bridge-control",
                              "ban", "unban", "ban-list"})
 # The optional capacity limit: restart Asterisk, only when a capacity change waits for it.
@@ -72,6 +74,9 @@ _SITE: dict[str, object] = {}
 
 def runtime(config: dict) -> asrplus_runtime.Runtime:
     """Native, or Docker when installed with --docker (fails closed if unsafe)."""
+    prepared = config.get("preparedRuntime")
+    if isinstance(prepared, asrplus_runtime.Runtime):
+        return prepared  # one status, with its container reads already under way
     return asrplus_runtime.for_config(config)
 
 
@@ -125,20 +130,30 @@ def run_ssh(config: dict, command: str, stdin: str = "") -> subprocess.Completed
     ], input=stdin, capture_output=True, text=True, timeout=12, check=False)
 
 
-def labels(path: str) -> dict[str, str]:
+class Directory:
+    """Node names from ASR's node directory, looked up one at a time.
+
+    It lists every node there is. Taking all of it apart for the few that are linked was
+    nearly all the work of a status.
+    """
+
+    def __init__(self, text: str):
+        self.text = "\n" + text
+
+    def get(self, node: str, default: str) -> str:
+        start = self.text.rfind(f"\n{node}|") + 1
+        if not start or not node.isdigit():
+            return default
+        end = self.text.find("\n", start)
+        parts = self.text[start:end if end >= 0 else None].rstrip("\r").split("|")
+        return " ".join(value for value in parts[1:4] if value).strip()[:140] if len(parts) >= 4 else default
+
+
+def labels(path: str) -> Directory:
     try:
-        return labels_text(Path(path).read_text(encoding="utf-8", errors="replace"))
+        return Directory(Path(path).read_text(encoding="utf-8", errors="replace"))
     except OSError:
-        return {}
-
-
-def labels_text(text: str) -> dict[str, str]:
-    result = {}
-    for line in text.splitlines():
-        parts = line.split("|")
-        if len(parts) >= 4 and parts[0].isdigit():
-            result[parts[0]] = " ".join(value for value in parts[1:4] if value).strip()[:140]
-    return result
+        return Directory("")
 
 
 def atomic_json(path: Path, payload: dict, mode: int = 0o640) -> None:
@@ -190,6 +205,62 @@ class EventPublisher:
                 print(f"event publication failed: {str(error)[:160]}", file=sys.stderr, flush=True)
 
 
+class CacheFollower:
+    """Docker only: ASR's talker cache, as the web container writes it.
+
+    One `docker exec` stays open for a minute at a time. `text()` gives None when it has
+    nothing recent, and the caller then reads the file the plain way.
+    """
+
+    def __init__(self, argv: list[str]):
+        self.argv = argv
+        self.latest: tuple[float, str] | None = None
+        self.fresh = threading.Event()
+        threading.Thread(target=self.run, name="asrplus-cache-follower", daemon=True).start()
+
+    def run(self) -> None:
+        while True:
+            began = time.monotonic()
+            try:
+                with subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True, errors="replace") as process:
+                    try:
+                        while True:
+                            line = process.stdout.readline(asrplus_runtime.READ_LIMIT)
+                            if not line.endswith("\n"):
+                                break
+                            self.latest = (time.monotonic(), line)
+                            self.fresh.set()
+                    finally:
+                        process.kill()
+            except OSError:
+                pass
+            # A container that is down or has no PHP: try again, but gently.
+            time.sleep(0 if time.monotonic() - began > 30 else 10)
+
+    def text(self) -> str | None:
+        held = self.latest
+        return held[1] if held and time.monotonic() - held[0] <= 3 else None
+
+    def wait(self, seconds: float) -> None:
+        self.fresh.wait(seconds)
+        self.fresh.clear()
+
+
+def modified(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def wait_for_change(path: Path, seen: int, seconds: float) -> None:
+    """Return as soon as ASR replaces its cache (a cheap look, no read), or after `seconds`."""
+    deadline = time.monotonic() + seconds
+    while modified(path) == seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
 def watch_talkers(config: dict) -> int:
     """Relay authoritative ASR snapshots; never interpret AMI talker events."""
     publisher = EventPublisher(config)
@@ -200,26 +271,36 @@ def watch_talkers(config: dict) -> int:
         raise ValueError("talkerHeartbeatSeconds must be 1..60")
     status_path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
     event_path = Path(config.get("talkerEvent", "/run/asrplus/talker-event"))
-    # On Docker each read is a `docker exec`; poll less often.
-    pause = 2.0 if runtime(config).docker else 0.5
+    rt = runtime(config)
+    follower = CacheFollower(rt.web_follow_argv("talkers", str(config["node"]))) if rt.docker else None
+    previous_links = None
+    cache_path = Path(config.get("authoritativeTalkerCache",
+                                 f"/run/allscan-reimagined/astapi-{config['node']}.json"))
     while True:
-        snapshot = read_asr_talkers(config)
+        seen = modified(cache_path)
+        text = follower.text() if follower else None
+        snapshot = read_asr_talkers(config, text)
         signature = json.dumps([bool(snapshot), snapshot.get("current_talker", {}), snapshot.get("last_talkers", []),
                                 {node: {k:v for k,v in row.items() if k != "elapsed"} for node,row in snapshot.get("echo_connections", {}).items()}], sort_keys=True)
         changed = signature != previous
+        links = snapshot.get("links", "")
         now = time.time()
-        if changed or now - last_write >= heartbeat:
+        if changed or links != previous_links or now - last_write >= heartbeat:
             atomic_json(status_path, snapshot | {
                 "healthy": bool(snapshot), "updated_epoch": int(now),
                 "talker_authority": "asr" if snapshot else "unavailable",
             })
-            last_write = now
+            last_write, previous_links = now, links
         if changed:
             previous = signature
             event_path.parent.mkdir(parents=True, exist_ok=True)
             event_path.touch()
             publisher.trigger()
-        time.sleep(pause)
+        if follower:
+            # Without the follower each read is a new `docker exec`; do that less often.
+            follower.wait(0.5 if text is not None else 2.0)
+        else:
+            wait_for_change(cache_path, seen, 0.5)
 
 
 def echo_connections(local: dict, timing: dict) -> dict:
@@ -276,12 +357,15 @@ def project_echo_connection(row, native):
                identity_provenance="asr_echolink_session" if valid else "echolink_transport")
 
 
-def read_asr_talkers(config: dict) -> dict:
+def read_asr_talkers(config: dict, text: str | None = None) -> dict:
+    """ASR's own talker snapshot; `text` is the cache when the caller already has it."""
     try:
         path = Path(config.get("authoritativeTalkerCache",
             f"/run/allscan-reimagined/astapi-{config['node']}.json"))
         rt = runtime(config)
-        if rt.docker:
+        if text is not None:
+            cache = json.loads(text)
+        elif rt.docker:
             cache = json.loads(rt.read_text("talkers", path, str(config["node"])) or "")
         else:
             cache = json.loads(path.read_text(encoding="utf-8"))
@@ -299,6 +383,7 @@ def read_asr_talkers(config: dict) -> dict:
                 return {"talker_source_epoch": float(cache["updated"]),
                         "current_talker": local.get("current_talker") or {},
                         "last_talkers": local.get("last_talkers") or [],
+                        "links": asrplus_fast.links_of(local),
                         "echo_connections": echo_connections(local, cache.get("nodeTime", {}).get(str(config["node"]), {}))} | telemetry
     except (OSError, ValueError, TypeError, AttributeError, asrplus_runtime.RuntimeUnavailable):
         pass
@@ -309,7 +394,7 @@ def collect(config: dict) -> dict:
     rt = runtime(config)
     if rt.docker:
         result = rt.asterisk(f"rpt lstats {config['node']}", timeout=8)
-        names = labels_text(rt.read_text("astdb", "") or "")
+        names = Directory(rt.read_text("astdb", "") or "")
     else:
         result = subprocess.run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {config['node']}"], capture_output=True, text=True, timeout=8, check=False)
     if result.returncode != 0:
@@ -470,6 +555,42 @@ def dtmf_apply(config: dict) -> dict:
     return asrplus_dtmf.apply_node(Path(config.get("asrDatabase", "/etc/allscan/allscan.db")), keep, wanted)
 
 
+def assist_paths(config: dict) -> tuple[Path, Path, Path | None]:
+    """ASR's settings folder, where this node's own settings are kept, and ASR's page (native only)."""
+    rt = runtime(config)
+    return (Path(config.get("asrConfigFolder", rt.asr_config)),
+            Path(config.get("assistKeep", "/var/lib/asrplus-agent/assist-own.json")),
+            None if rt.docker else ASR_API)
+
+
+def assist_apply(config: dict) -> dict:
+    """Use the master's ASR Assist settings here, or put this node's own back.
+
+    Only when the signed policy names them (or did before); a node that never
+    had them is never touched. The cloud API key is never part of them."""
+    try:
+        import asrplus_assist
+    except ImportError:
+        return {"ok": True, "message": "no network ASR Assist settings here"}
+    wanted = active_policy(config)["settings"].get("assistSettings")
+    try:
+        folder, keep, _api = assist_paths(config)
+    except (OSError, ValueError, asrplus_runtime.RuntimeUnavailable) as error:
+        return {"ok": wanted is None, "message": str(error)[:160]}
+    if wanted is None and not keep.is_file():
+        return {"ok": True, "message": "this node keeps its own ASR Assist settings"}
+    return asrplus_assist.apply_node(folder, keep, wanted)
+
+
+def assist_facts(config: dict) -> dict:
+    """Whether this node takes the network's ASR Assist settings, and what it uses now (never a key)."""
+    try:
+        import asrplus_assist
+        return {"assist": asrplus_assist.facts(*assist_paths(config))}
+    except (ImportError, OSError, ValueError, asrplus_runtime.RuntimeUnavailable):
+        return {}
+
+
 def capacity_restart(config: dict) -> dict:
     module = capacity_module()
     if module is None:
@@ -502,12 +623,34 @@ def update_facts(rt: asrplus_runtime.Runtime = asrplus_runtime.NATIVE) -> dict:
                                             if key in record}
     except (OSError, ValueError):
         pass
+    try:
+        import asrplus_rollback
+        # Present even when empty: the master then knows this ASRPlus can roll back.
+        facts["asr_rollback"] = asrplus_rollback.offered(facts["asr_version"], docker=rt.docker).get("version", "")
+    except ImportError:
+        pass
     here = Path(__file__).resolve()
     if Path("/etc/asrplus/adopted.json").exists():
         facts["asrplus_managed"] = "adopted"
     elif here == PACKAGE_AGENT:
         facts["asrplus_managed"] = "package"
     return facts
+
+
+def run_rollback(config: dict, command: dict) -> dict:
+    """One checked rollback command, answered in the Update Manager's own terms."""
+    try:
+        import asrplus_rollback
+    except ImportError as error:
+        raise IntegrityError("ASR rollback is not installed on this node") from error
+    rt = runtime(config)
+    if command["action"] == "asr-rollback-start":
+        reply = asrplus_rollback.queue(update_facts(rt)["asr_version"], command["fromVersion"],
+                                       command["targetVersion"], runtime=rt)
+    else:
+        reply = asrplus_rollback.observe(command["jobId"], runtime=rt)
+    return reply | {"ok": reply["updateState"] not in {"failed", "busy"}, "batchId": command["batchId"],
+                    "targetVersion": command["targetVersion"], "fromVersion": command["fromVersion"]}
 
 
 def policy_paths(config: dict) -> dict:
@@ -580,6 +723,9 @@ def stamped_status(config: dict) -> dict:
     status_extra = site(config, "status_extra")
     extra = status_extra(config) if status_extra else {}
     policy = active_policy(config)
+    rt = runtime(config)
+    if rt.docker and not rt.reader:
+        config = config | {"preparedRuntime": rt.prefetch(str(config["node"]))}
     try:
         snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
@@ -598,6 +744,7 @@ def stamped_status(config: dict) -> dict:
         **update_facts(runtime(config)),
         **capacity_facts(),
         **schedule_facts(config),
+        **assist_facts(config),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 
@@ -857,7 +1004,7 @@ COMMAND_BUSY_SECONDS = BRIDGE_WAIT_SECONDS + 60
 
 def execute_once(config: dict, command: dict) -> dict:
     action = command.get("action")
-    if action in UPDATE_ACTIONS:
+    if action in UPDATE_ACTIONS | ROLLBACK_ACTIONS:
         executor, _ = update_modules()
         executor.validate(command, config, int(time.time()))
     elif action in site_actions(config):
@@ -916,6 +1063,9 @@ def execute_once(config: dict, command: dict) -> dict:
         rt = runtime(config)
         outcome = broker_update(config, command, runtime=rt) if rt.docker else broker_update(config, command)
         acknowledgment = sign_acknowledgment(outcome, command, integrity["key"], integrity["keyId"])
+    elif action in ROLLBACK_ACTIONS:
+        acknowledgment = sign_acknowledgment(run_rollback(config, command), command,
+                                             integrity["key"], integrity["keyId"])
     elif action in site_actions(config):
         def central(name, payload):
             response = run_ssh(config, name, json.dumps(payload))
@@ -946,6 +1096,8 @@ def execute_once(config: dict, command: dict) -> dict:
         acknowledgment = sign_acknowledgment(
             outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
     else:
+        if action in LINK_COMMANDS:
+            link_changed(config)  # already now: the link can be up before the command is done
         outcome = execute_action(config, command)
         acknowledgment = sign_acknowledgment(
             outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
@@ -1051,13 +1203,41 @@ def cached_status(config: dict) -> dict:
     return status
 
 
+LINK_COMMANDS = frozenset({"connect", "disconnect", "drop-client", "bridge-control"})
+LINK_EVENT = "/run/asrplus/link-event"
+
+
+def link_changed(config: dict) -> None:
+    """A link command starts or just ran: the live feed and the next status must show it, not a held one."""
+    try:
+        Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
+        event = Path(config.get("linkEvent", LINK_EVENT))
+        event.parent.mkdir(parents=True, exist_ok=True)
+        event.touch()
+    except OSError:
+        pass  # the command itself ran; the ordinary status still follows
+
+
 ENDPOINT_VERBS = ("status", "command", "policy", "enroll")
+
+
+def container_reader(config: dict) -> asrplus_runtime.ContainerReader | None:
+    try:
+        rt = runtime(config)
+        if not rt.docker:
+            return None
+        reader = asrplus_runtime.ContainerReader(rt, str(config["node"]))
+        reader.open()
+        return reader
+    except asrplus_runtime.RuntimeUnavailable:
+        return None  # the talkers still flow; each status says what is wrong
 
 
 def talkers_stream(config: dict, out=None) -> int:
     """Live talker feed for the master (read-only): one JSON line per change, plus a heartbeat.
 
-    Only the talker list the watcher already keeps in /run/asrplus/talkers.json is sent. One feed
+    The talker list the watcher keeps in /run/asrplus/talkers.json is sent, plus a full status
+    when the links or the talker change or a link command has just run. One feed
     at a time per node; it ends after ten minutes (the master reconnects) or when the master
     goes away.
     """
@@ -1076,16 +1256,39 @@ def talkers_stream(config: dict, out=None) -> int:
             print(json.dumps({"ok": False, "message": "a live feed is already open"}), file=out, flush=True)
             return 1
         path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
+        reader = container_reader(config)
+        if reader:
+            config = config | {"preparedRuntime": replace(reader.rt, reader=reader)}
         try:
             cache = Path(config.get("authoritativeTalkerCache",
                                     f"/run/allscan-reimagined/astapi-{config['node']}.json"))
+            event = Path(config.get("linkEvent", LINK_EVENT))
+
+            def links() -> str:
+                current = (asrplus_fast.link_signature(cache, str(config["node"]))
+                           or asrplus_fast.watcher_links(path))
+                if not reader:
+                    return json.dumps([current, asrplus_fast.link_burst(event, time.time())])
+                # Docker: Asterisk is asked all the time while a link command settles, and a status
+                # goes out when its answer changes, not five times a second. That much work would
+                # slow the command itself down on a small node.
+                burst = asrplus_fast.link_burst(event, time.time(), 1.0)
+                if burst:
+                    reader.follow()
+                return json.dumps([current, burst, reader.signature()])
+
+            def hurry() -> bool:
+                return bool(asrplus_fast.link_burst(event, time.time()))
             for line in asrplus_fast.stream(
                     path, str(config["node"]),
-                    links=lambda: asrplus_fast.link_signature(cache, str(config["node"])),
+                    links=links, hurry=hurry,
                     status=lambda: stamped_status(config)):
                 print(line, file=out, flush=True)
         except (BrokenPipeError, ValueError):
             pass
+        finally:
+            if reader:
+                reader.close()
     return 0
 
 
@@ -1165,9 +1368,12 @@ def endpoint(config: dict, stdin=None) -> dict:
     integrity = load_agent_config(config)
     if verb == "command":
         try:
-            return {"ok": True, "ack": execute_once(config, payload)}
+            acknowledgment = execute_once(config, payload)
         except CommandBusy:
             return {"ok": False, "busy": True, "message": "command is still executing"}
+        if payload.get("action") in LINK_COMMANDS:
+            link_changed(config)
+        return {"ok": True, "ack": acknowledgment}
     # Serialize signed policy acceptance with its one-shot Favorites CAS.
     lock = policy_paths(config)["policy_path"].with_suffix(".apply.lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -1188,6 +1394,9 @@ def endpoint(config: dict, stdin=None) -> dict:
         buttons = dtmf_apply(config)
         if not buttons.get("ok"):
             result = result | {"message": str(buttons.get("message", ""))[:200]}
+        assist = assist_apply(config)
+        if not assist.get("ok"):
+            result = result | {"message": str(assist.get("message", ""))[:200]}
         try:
             applied = active_policy(config)
             backup_result = apply_settings_backup_policy(config, payload, applied["settings"])

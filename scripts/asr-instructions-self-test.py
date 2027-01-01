@@ -83,8 +83,10 @@ def main() -> int:
         "Settings does not link to detailed bridge help",
     )
     require(
-        "define('ASR_MAX_BRIDGES', 16);" in settings,
-        "Settings does not support sixteen bridge cards",
+        "define('ASR_MAX_BRIDGES', 100);" in settings
+        and "function asrSettingsExpandBridgeRowsPost(" in settings
+        and "function asrSettingsInstallLimitError(" in settings,
+        "Settings does not support up to one hundred bridge cards sent as one JSON field, with an install-time check",
     )
     require(
         "if($count > ASR_MAX_BRIDGES)" in settings

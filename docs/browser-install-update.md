@@ -46,7 +46,7 @@ exact compatibility layer and a pinned, verified upstream AllScan archive.
 1. Choose **Check for Update**. ASR reports the current and latest published versions.
 2. Choose **Run Preflight**. It checks compatibility with installed stock AllScan, service and configuration readiness, disk space, backup storage, and whether restart or reboot is required.
 3. Choose **Install verified update**, then **Confirm update**. ASR queues one root-owned job. You may close the browser while it runs.
-4. Return to **Admin → Update ASR** to see progress. Reload ASR after a successful health check.
+4. Return to **Admin → Update ASR** to see progress. ASR reloads itself after a successful health check.
 
 The browser can request only fixed updater operations. The helper selects release assets from the ASR GitHub repository, checks their expected names and URLs, verifies the companion SHA-256 digest, validates archive contents, creates a rollback backup, applies the release, and runs application health checks. It does not install a GitHub branch, user-provided URL, path, shell command, or service name.
 
@@ -73,7 +73,7 @@ ASR settings, branding, or bridge configuration.
 
 ## Backups and recovery
 
-Open **Admin → Settings → System & Recovery → Roll Back ASR Version** to review available versions. Choose the previous version, select **Roll Back to Selected Version**, review and confirm. Keep the page open until **Rollback Completed** appears, then select **OK** to return to the dashboard. Ordinary Settings **Save** does not start a rollback.
+Open **Admin → Settings → System & Recovery → Roll Back ASR Version** to review available versions. Choose the previous version, select **Roll Back to Selected Version**, review and confirm. Keep the page open until **Rollback Completed** appears, then select **OK** to return to the dashboard. On Docker nodes the same page offers the one version saved by the last browser update (the Update ASR dialog's **Roll Back…** does the same), and says in plain words when going back is not possible. Ordinary Settings **Save** does not start a rollback.
 
 If an ASR update fails during apply or health checks, the updater attempts to restore the previous known-good installation and checks its served page. The Update ASR dialog reports whether recovery succeeded. If a restart interrupted a job, use **Check for Interrupted Update** under Settings → System & Recovery, or the recovery control in the Update ASR dialog. Recovery refuses to act while the update service is still running. If it requests manual review, do not retry or clear recovery state until the original installation is healthy.
 

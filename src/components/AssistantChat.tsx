@@ -12,7 +12,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  // Voice settings live in the ASR Assist settings page (Admin menu); the chat only reads them.
+  // Voice settings live in the ASR Assist settings window (Settings > My Account); the chat only reads them.
   const [mic, setMic] = useState(() => readVoicePrefs().mic)
   useEffect(() => { const sync = () => setMic(readVoicePrefs().mic); window.addEventListener(VOICE_EVENT, sync); return () => window.removeEventListener(VOICE_EVENT, sync) }, [])
   const [listening, setListening] = useState(false)
@@ -40,7 +40,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
     try {
       const answer = await askAssistant(question)
       setLines(prev => [...prev, { who: 'assistant', text: plainDigits(answer.text) || 'I did not understand that. Try “connect to 2000” or “who is connected?”.' }])
-      { const prefs = readVoicePrefs(); if (prefs.speak && answer.text) speakReply(answer.text, prefs.voiceName, prefs.rate) }
+      { const prefs = readVoicePrefs(); if (prefs.speak && answer.text) speakReply(answer.text, prefs.voiceName, prefs.rate, prefs.voiceLang) }
       // Runs now under the signed-in user's own permissions (no confirm tap, by owner ruling); App re-checks permission and logs it as ASR Assist.
       if (onAction) for (const item of answer.actions) {
         try { await onAction(item) } catch (e) { setLines(prev => [...prev, { who: 'error', text: e instanceof Error && e.message ? `That action did not run: ${e.message}` : 'That action did not run.' }]) }

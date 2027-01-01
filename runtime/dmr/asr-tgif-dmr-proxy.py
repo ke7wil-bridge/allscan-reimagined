@@ -687,11 +687,11 @@ def main():
                     # A credential ACK is not admission. Sending our extra
                     # RPTPING here races the client's RPTC on strict masters.
                     tgif_login_phase = "await-config"
-                    print("TGIF DMR credentials accepted; awaiting configuration", flush=True)
+                    print(f"{DMR_PROVIDER.upper()} DMR credentials accepted; awaiting configuration", flush=True)
                 elif packet.startswith(b"RPTACK") and tgif_login_phase == "configuration":
                     tgif_login_phase = ""
                     if not tgif_authenticated:
-                        print("TGIF DMR session authenticated", flush=True)
+                        print(f"{DMR_PROVIDER.upper()} DMR session authenticated", flush=True)
                     tgif_authenticated = True
                     last_tgif_ping = time.monotonic()
                     mark_health("tgif")

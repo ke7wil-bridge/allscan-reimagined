@@ -86,10 +86,13 @@ for bm_host in ("3103.master.brandmeister.network", "BrandMeister.Network", "x.b
     assert planner.is_brandmeister_host(bm_host), bm_host
 for other in ("brandmeister.network.example.com", "notbrandmeister.network", "usa.freestar.network"):
     assert not planner.is_brandmeister_host(other), other
-# ESSID: TGIF keeps its historic default 01; other networks use the bare ID.
+# ESSID: TGIF keeps its historic default 01; every other 7-digit-ID network gets its
+# own default (a bare ID would equal the Analog Bridge subscriber ID and crash it).
 assert planner.network_id(3135475, None) == 313547501
 assert planner.network_id(3135475, None, "tgif") == 313547501
-assert planner.network_id(3135475, None, "freedmr") == 3135475
+for net, essid in (("freedmr", 11), ("dmrplus", 12), ("systemx", 13), ("amcomm", 14), ("vkdmr", 15), ("custom", 16)):
+    assert planner.network_id(3135475, None, net) == 3135475 * 100 + essid, net
+    assert planner.network_id(3135475, None, net) != 3135475, net
 assert planner.network_id(3135475, 7, "systemx") == 313547507
 assert planner.network_id(311000, None, "freedmr") == 311000
 
@@ -165,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
     assert entries["dmr_freedmr"]["dmrCapabilities"]["kick"] == "local"
     assert "dmrOptions" not in entries["dmr_tgif"] and "dmrOptions" not in entries["dmr_sx"]
     assert entries["dmr_sx"]["dmrNetworkId"] == "313547509"
-    assert entries["dmr_freedmr"]["dmrNetworkId"] == "3135475"
+    assert entries["dmr_freedmr"]["dmrNetworkId"] == "313547511"
     secrets = json.loads((root / install.SECRETS.lstrip("/")).read_text())["bridges"]
     assert secrets["dmr_freedmr"]["dmrMasterPassword"] == "passw0rd"
     assert secrets["dmr_sx"]["dmrMasterPassword"] == "sx-hotspot-password"
@@ -366,5 +369,12 @@ value = helper.direct_dmr_settings(planner, {**base_payload, "network": "dmrplus
 assert (value.network, value.master_port, value.options) == ("dmrplus", 55555, "StartRef=4000;TS1_1=262")
 value = helper.direct_dmr_settings(planner, base_payload)
 assert (value.network, value.master_host, value.master_port, value.options) == ("tgif", "tgif.network", 62031, "")
+
+# VKDMR: one published server, so a blank Server / Host still gets hot.vkdmr.com:55555 and the standard options (Standard and Net).
+for role in ("standard", "net"):
+    value = planner.validate(helper.direct_dmr_settings(planner, {**base_payload, "network": "vkdmr", "bridgeRole": role,
+                                                                 "bridgeId": "dmr_vkdmr" + ("_net" if role == "net" else ""),
+                                                                 "destination": "0" if role == "net" else "2350"}))
+    assert (value.master_host, value.master_port, value.options) == ("hot.vkdmr.com", 55555, "StartRef=4000;RelinkTime=15;UserLink=1;"), role
 
 print("DMR multi-network self-test: ok")

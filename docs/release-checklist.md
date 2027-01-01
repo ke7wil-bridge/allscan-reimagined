@@ -6,6 +6,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Every issue in scope is merged into one candidate branch; held PRs stay out.
 - [ ] `package.json` version, `release-notes/v<version>.md` and the in-app What's New agree.
 - [ ] Instructions match the work: `CLAUDE.md`, `asrplus/CLAUDE.md`, `MODEL_HANDOFF.md`, `README.md`, `docs/` and the in-app help describe the current architecture, procedures and version. Any stale line is fixed in this release.
+- [ ] ASRPlus `asrplus/VERSION` is higher than the last release if anything under `asrplus/` shipped changed (`python3 asrplus/package/release_guard.py` must pass). After the build, append `python3 asrplus/package/release_guard.py --print` output to `asrplus/package/released-versions.txt`.
 - [ ] Release notes keep the terminal install command and list what was not tested (hardware, live radio).
 - [ ] Deep CSS and JavaScript cleanup after feature freeze (standing rule for every ASR and ASRPlus release):
       1. Take a visual baseline first: screenshots of the dashboard, Admin pages and dialogs on every theme at desktop and phone sizes.
@@ -24,6 +25,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Record version, failed units, node links and config checksums.
 - [ ] Install the exact package; check version, health, failed units and node links.
 - [ ] Roll back, check again (including the reapply service), then reinstall.
+- [ ] Any file newly installed by `asr-reapply.sh` or newly checked by `asr-integrity-check.sh` is guarded by "only if this release ships it". After a rollback, the newer copies of both scripts run against the older release.
 - [ ] Reboot persistence and two-way audio where the release touches them.
 - [ ] For bridge-client changes, verify DMR, YSF, P25, NXDN, M17 and D-Star cards on both standard and Docker installs: roster, Last Talker, CONN/DISC activity, and a real connected-client Kick plus Ban/Unban.
 - [ ] Run the [pre-publish visual review](pre-publish-visual-review.md) on the test node. Any failure blocks publishing.
@@ -38,6 +40,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 ## 4. Publish (ask Josh first)
 - [ ] Josh confirms publishing. Public and production installs are Josh's browser click.
 - [ ] Before publishing, run the read-only Docker updater preflight on 641890 against the candidate; a refusal (for example the manual EchoLink host service) blocks publishing until resolved.
+- [ ] The preflight does not inspect the candidate. Also compare the updater on 641890 (`sha256sum /usr/local/libexec/allscan-reimagined/asr-container-updater.py`) with the candidate's: if they differ, the update only proceeds when the installed one is rc.1.2 or newer and both declare the same `RECOVERY_CONTRACT`; otherwise reapply the candidate's host side first.
 - [ ] Merge to `main`, then build the package from that exact commit.
 - [ ] Sign it on the build laptop (Josh's owner-only key; see `release-signing/README.md`):
       `bash scripts/asr-sign-release.sh release/`

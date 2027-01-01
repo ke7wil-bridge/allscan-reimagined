@@ -206,6 +206,15 @@ with _tempfile.TemporaryDirectory() as d:
     found = module.apache_tls_sites(Path(d), lambda cert: names.get(cert, []))
     assert found == [("radio.example.test", "/etc/ssl/certs/radio.pem"), ("n7xak-qth.local", "/etc/ssl/certs/snakeoil.pem")], found
     assert module.apache_tls_sites(Path(d) / "missing") == []
+    # #933: Debian snakeoil style certificate, Common Name only, no SAN, no ServerName.
+    cn_cert = Path(d) / "cn-only.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=N7XAK-Work.local", "-keyout", str(Path(d) / "cn-only.key"), "-out", str(cn_cert)],
+                   check=True, capture_output=True, timeout=15)
+    assert module.certificate_dns_names(str(cn_cert)) == []
+    assert module.certificate_cn_names(str(cn_cert)) == ["N7XAK-Work.local"]
+    (Path(d) / "sites-enabled" / "cn.conf").write_text("<VirtualHost *:443>\nSSLCertificateFile %s\n</VirtualHost>\n" % cn_cert)
+    assert ("N7XAK-Work.local", str(cn_cert)) in module.apache_tls_sites(Path(d))
 print("ASR #570 HTTPS site auto-detection self-test: PASS")
 # Adam (N7XAK) follow-up: explicit local certificate for a self-signed HTTPS host.
 def cafile_case(trusted, host, expected, cafile="/etc/ssl/certs/ssl-cert-snakeoil.pem"):

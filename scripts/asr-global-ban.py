@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -25,6 +26,10 @@ AUDIT_LOG = str(GLOBAL_BAN_ROOT / "asr-admin-audit.jsonl")
 ADMIN_LOCK = str(GLOBAL_BAN_ROOT / ".asr-global-ban.lock")
 CONFIG = "/etc/allscan-reimagined/config.json"
 ZELLO_TALKERS = "/var/www/html/allscan/zello-talkers.json"
+# The isolated Zello runtime publishes one snapshot instead of that file: its own
+# directory on a native node, the shared status directory on a Docker node.
+ZELLO_SNAPSHOTS = ("/opt/allscan-reimagined-bridges/zello/dashboard/external-dashboard.json",
+                   "/run/allscan-reimagined-bridge-control/zello-dashboard.json")
 ZELLO_KICKS = str(GLOBAL_BAN_ROOT / "asr-zello-kicks.json")
 ZELLO_EXACT_BANS = str(GLOBAL_BAN_ROOT / "asr-zello-exact-bans.json")
 STANDALONE_ADMIN_HELPER = "/usr/local/sbin/allscan-reimagined-standalone-admin"
@@ -695,12 +700,43 @@ def execute_zello_exact_ban(verb, token=None, duration="permanent", actor="syste
                 serverEpoch=int(time.time()))
 
 
+def isolated_zello():
+    try:
+        bridges = json.loads(Path(CONFIG).read_text()).get("bridges")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(bridges, list) and any(
+        isinstance(bridge, dict) and bridge.get("id") == "zello"
+        and bridge.get("zelloRuntimeProfile") == "external-isolated-v1" for bridge in bridges)
+
+
+def zello_talkers():
+    """Return the talker feed the dashboard shows and when it was written."""
+    if not isolated_zello():
+        with open(ZELLO_TALKERS, "r", encoding="utf-8") as handle:
+            return json.load(handle), os.path.getmtime(ZELLO_TALKERS), False
+    for path in ZELLO_SNAPSHOTS:
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+            info, parent = os.fstat(handle.fileno()), os.lstat(os.path.dirname(path))
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != parent.st_uid
+                    or (info.st_mode | parent.st_mode) & 0o022 or info.st_size > 2 * 1024 * 1024):
+                continue
+            snapshot = json.load(handle)
+        if (isinstance(snapshot, dict) and snapshot.get("schema") == 1
+                and isinstance(snapshot.get("talkers"), dict)
+                and isinstance(snapshot.get("sampleEpoch"), (int, float))):
+            return snapshot["talkers"], snapshot["sampleEpoch"], True
+    raise OSError("no isolated Zello snapshot")
+
+
 def write_zello_kick(callsign, actor="system"):
     """Mute a recent Zello talker on this bridge for one minute (#134)."""
     try:
-        with open(ZELLO_TALKERS, "r", encoding="utf-8") as handle:
-            talkers = json.load(handle)
-        updated = os.path.getmtime(ZELLO_TALKERS)
+        talkers, updated, isolated = zello_talkers()
     except (OSError, ValueError) as exc:
         raise RuntimeError("Zello current-talker state is unavailable.") from exc
     now = int(time.time())
@@ -763,7 +799,8 @@ def write_zello_kick(callsign, actor="system"):
 
     # Clear the exported active flag only when the selected identity owns the
     # live stream. An idle Kick remains armed for that identity's next stream.
-    if current_active:
+    # The isolated runtime rewrites its own snapshot several times a second.
+    if current_active and not isolated:
         talkers["active"] = False
         talkers["current_user"] = ""
         fd, tmp = tempfile.mkstemp(prefix=".zello-talkers.", dir=os.path.dirname(ZELLO_TALKERS), text=True)

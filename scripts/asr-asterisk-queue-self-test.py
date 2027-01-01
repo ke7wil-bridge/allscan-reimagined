@@ -106,5 +106,12 @@ finally:
     os.environ.pop("TZ", None); time.tzset()
 
 # The stall detector stays read-only: no Asterisk CLI, hangup or restart.
-assert "asterisk -rx" not in detector and '"-rx"' not in detector
+# The only Asterisk CLI call in the file is the read-only `rpt localnodes`
+# node-loaded probe; the queue detector itself must never run one.
+import ast
+tree = ast.parse(detector)
+queue_src = next(ast.get_source_segment(detector, n) for n in tree.body
+                 if isinstance(n, ast.FunctionDef) and n.name == "asterisk_queue_health")
+assert "asterisk -rx" not in queue_src and '"-rx"' not in queue_src and "-rx" not in queue_src
+assert detector.count('"-rx"') == 1 and '"rpt localnodes"' in detector
 print("Asterisk queue early warning: PASS")

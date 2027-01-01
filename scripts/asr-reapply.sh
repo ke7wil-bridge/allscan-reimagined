@@ -247,6 +247,12 @@ stage_asr_web() {
   # same canonical file rather than preserving a stale independent copy.
   rm -f -- "$stage/bridge-live.json"
   ln -s "$STOCK_ALLSCAN_DIR/bridge-live.json" "$stage/bridge-live.json"
+  # ASRPlus pages live outside /asr behind this one exact link. Without it every
+  # rebuild, including an automatic repair, would turn them into 404s.
+  if [ -L "$ASR_WEB_DIR/asrplus" ] && [ ! -e "$stage/asrplus" ] \
+    && [ "$(readlink "$ASR_WEB_DIR/asrplus")" = "$WEB_ROOT/asrplus" ]; then
+    ln -s "$WEB_ROOT/asrplus" "$stage/asrplus"
+  fi
   backend_version=$(sed -n 's/^\$AllScanVersion = "\([^"]*\)";.*/\1/p' \
     "$STOCK_ALLSCAN_DIR/include/common.php" | head -1)
   compat_dir="$MASTER_DIR/compat/allscan-${backend_version:-unknown}"
@@ -365,7 +371,14 @@ fi
 
 install -o root -g root -m 755 "$MASTER_DIR/bin/allscan_wt_clients.sh" /usr/local/bin/allscan_wt_clients.sh
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-asterisk-read.sh" /usr/local/sbin/allscan-reimagined-asterisk-read
-install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-reboot-helper.sh" /usr/local/sbin/allscan-reimagined-reboot
+# Rollback runs this newer reapply against an older release tree that predates
+# the reboot helper (rc.1.1 -> rc.1); install only what that tree ships.
+if [ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]; then
+  install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-reboot-helper.sh" /usr/local/sbin/allscan-reimagined-reboot
+else
+  # Do not leave the older release with the newer release's helper.
+  rm -f /usr/local/sbin/allscan-reimagined-reboot
+fi
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-friendly-names.php" /usr/local/sbin/allscan-reimagined-friendly-names
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-bridge-clients.php" /usr/local/sbin/allscan-reimagined-bridge-clients
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-manager-perms.sh" /usr/local/sbin/allscan-reimagined-manager-perms
@@ -471,7 +484,7 @@ if ! getent passwd asr-bridge >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin asr-bridge
   fi
 fi
-for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-lifecycle.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-ambe-usb-server.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-dmr-standalone-admin-adapter.py asr-dmr-net-networks.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-net-bridge-mode-control.py asr-ysf-bridge-control.py asr-beacon-control.py asr-beacon-global-ban.py asr-bridge-kick-filter.py asr-bridge-kick-filter-setup.py; do
+for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-lifecycle.py asr-bridge-renumber.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-ambe-usb-server.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-dmr-standalone-admin-adapter.py asr-dmr-net-networks.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-net-bridge-mode-control.py asr-ysf-bridge-control.py asr-beacon-control.py asr-beacon-global-ban.py asr-bridge-kick-filter.py asr-bridge-kick-filter-setup.py; do
   [ -f "$MASTER_DIR/scripts/$setup_script" ] && \
     install -o root -g root -m 755 "$MASTER_DIR/scripts/$setup_script" "/usr/local/libexec/allscan-reimagined/$setup_script"
 done
@@ -1577,6 +1590,8 @@ $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py net-bridge-plan
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py net-bridge-install
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py net-bridge-reset
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py bridge-renumber-plan
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py bridge-renumber
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle preview-all
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle status
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle queue-deletion
@@ -1906,8 +1921,13 @@ EOF
   apache2ctl configtest
   # A graceful reload leaves long-lived PHP/SSE workers running with the
   # previous release code and shared-cache schema. Fully replace those
-  # workers after the new web tree and Apache policy are in place.
-  systemctl restart apache2
+  # workers after the new web tree and Apache policy are in place. An
+  # immediate (non-graceful) Apache restart does that while keeping the port
+  # open; a service stop waits on busy workers and can refuse dashboards for
+  # a minute in the middle of an update.
+  if ! { systemctl is-active --quiet apache2 && apache2ctl -k restart; }; then
+    systemctl restart apache2
+  fi
 fi
 
 if [ "$BRIDGE_LIFECYCLE_FAILED" = "1" ]; then

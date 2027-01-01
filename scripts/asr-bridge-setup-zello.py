@@ -45,7 +45,20 @@ def load(name: str, filename: str):
     spec.loader.exec_module(module)
     return module
 
+_BACKEND = None
+
+def provisioning_backend():
+    global _BACKEND
+    if _BACKEND is None:
+        _BACKEND = load("asr_provisioning_backend_zello", "asr-provisioning-backend.py")
+    return _BACKEND
+
 def rooted(root: Path, logical: str) -> Path:
+    # Docker nodes keep the ASR config and the Asterisk config in mounted host
+    # directories; the provisioning backend maps those logical paths. Native
+    # nodes (no profile) and fixture roots resolve exactly as before.
+    if root == Path("/"):
+        return provisioning_backend().map_path(root, logical)
     return root / logical.lstrip("/")
 
 def safe_regular(root: Path, logical: str) -> Path:
@@ -89,11 +102,29 @@ def validate(value: ZelloSettings) -> ZelloSettings:
                          value.bridge_node, float(value.zello_to_asl_gain_db),
                          float(value.asl_to_zello_gain_db))
 
+def chan_usrp_present(root: Path, *, runner=None) -> bool:
+    """Native: the module file on this host. Docker node: inside the Asterisk container."""
+    import subprocess
+    profile = provisioning_backend().load_profile() if root == Path("/") else None
+    if profile is not None:
+        run = runner or subprocess.run
+        result = run(["/usr/bin/docker", "exec", profile.asterisk_container, "find", "/usr/lib",
+                      "-maxdepth", "5", "-path", "*/asterisk/modules/chan_usrp.so"],
+                     capture_output=True, text=True, timeout=30, check=False)
+        return result.returncode == 0 and "chan_usrp.so" in result.stdout
+    modules = list((root / "usr/lib").glob("asterisk/modules/chan_usrp.so"))
+    modules += list((root / "usr/lib").glob("*/asterisk/modules/chan_usrp.so"))
+    return bool(modules)
+
 def stock_web_dir(root: Path) -> str:
     for logical in ("/var/www/html/allscan", "/srv/http/allscan"):
         if rooted(root, logical).is_dir():
             return logical
     if root == Path("/"):
+        if provisioning_backend().load_profile() is not None:
+            # Docker node: the stock web directory lives in the web container
+            # and the isolated Zello install does not use it.
+            return "/var/www/html/allscan"
         raise PlanError("stock AllScan web directory was not detected")
     logical = "/var/www/html/allscan"
     rooted(root, logical).mkdir(parents=True, exist_ok=True)
@@ -119,9 +150,7 @@ def plan(root: Path, settings: ZelloSettings, *, require_compose: bool = True) -
             raise PlanError("Zello setup requires Docker")
         if require_compose and not facts.docker_compose:
             raise PlanError("Zello setup requires Docker with the Compose plugin")
-        modules = list((root / "usr/lib").glob("asterisk/modules/chan_usrp.so"))
-        modules += list((root / "usr/lib").glob("*/asterisk/modules/chan_usrp.so"))
-        if not modules:
+        if not chan_usrp_present(root):
             raise PlanError("Asterisk chan_usrp module is not installed")
     try:
         main_node = int(config["node"])

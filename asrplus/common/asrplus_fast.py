@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Live talker updates: optional, off by default, master only, read-only.
+"""Live updates: on by default (the operator can switch them off), master only, read-only.
 
-Normally the master learns who is talking on a member when it next asks for that
-member's status (about once a second at best). With this switched on, the master
+Without them the master learns who is talking or linked on a member when it next
+asks for that member's status (every two seconds at best). With them on, the master
 also keeps one extra, read-only connection open to each member over the same
 pinned SSH key. The member sends its talker list the moment it changes, and
 once a second as a heartbeat, so the dashboard follows a talker within a
 fraction of a second instead of waiting for the next status request.
 
-Only the talker list travels this way. Links, capacity, commands and settings
-still use the normal status requests, and the dashboard falls back to them on
-its own if the live connection drops. Nothing here changes a node.
+The talker list travels this way, and one full status the moment the links or the
+current talker change or a connect/disconnect command has just run. Commands and
+settings still use signed requests, and the dashboard falls back to status
+requests on its own if the live connection drops. Nothing here changes a node.
 
 Member side: `stream` (called from the agent's `talkers-stream` request).
 Master side: `master_frame` (check and clean one received frame) and the
@@ -38,7 +39,9 @@ MAX_STREAM_SECONDS = 600       # the master simply reconnects
 MAX_SKEW_SECONDS = 5           # member clock may run this far ahead of the master's
 MAX_FRAME_BYTES = 256 * 1024
 MAX_STATUS_BYTES = 1024 * 1024
-STATUS_MIN_SECONDS = 1.0   # at most one full status a second, even in a busy net
+STATUS_MIN_SECONDS = 0.5   # at most two full statuses a second, even in a busy net
+LINK_BURST_STEP = 0.2      # that close together (they are built one at a time, so never faster than the node can)
+LINK_BURST_SECONDS = 5.0   # after a link command, keep sending the status until the link has settled
 HARD_STOP_SECONDS = MAX_STREAM_SECONDS + 30  # a stuck feed is killed even if a write blocks
 REFUSE_MARKER = Path("/etc/asrplus/no-fast-feed")  # a member can always opt out by creating this
 NODE = re.compile(r"[0-9]{3,10}")
@@ -51,9 +54,11 @@ class FastError(capacity.CapacityError):
 
 
 def is_on(path: Path | None = None) -> bool:
-    """True only when the file says so; a missing or damaged file means off."""
+    """On unless the operator switched it off. A file that cannot be read means off."""
     try:
         value = json.loads((path or SETTINGS_PATH).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True  # never changed by the operator: the default
     except (OSError, ValueError):
         return False
     return isinstance(value, dict) and value.get("on") is True
@@ -65,12 +70,12 @@ def enabled(env: capnet.Env) -> bool:
 
 def save(env: capnet.Env, *, on: Any, actor: str = "") -> dict:
     if type(on) is not bool:
-        raise FastError("Live talker updates must be on or off.")
+        raise FastError("Live updates must be on or off.")
     capnet.network(env)  # refuses on a node that is not part of a network
     capacity._atomic_json(env.path(SETTINGS), {"on": on, "changedBy": str(actor)[:80],
                                                "changedAt": int(env.clock())}, 0o600)
-    return overview(env) | {"message": "Live talker updates are on. The dashboard follows talkers as they change."
-                            if on else "Live talker updates are off. The dashboard uses the normal status requests."}
+    return overview(env) | {"message": "Live updates are on. The dashboard follows talkers and links as they change."
+                            if on else "Live updates are off. The dashboard uses the normal status requests."}
 
 
 def overview(env: capnet.Env) -> dict:
@@ -117,25 +122,56 @@ def snapshot_frame(raw: Any, node: str, now_ms: int) -> dict:
 def link_signature(cache_path: Path, node: str) -> str:
     """Who is linked to this node, from ASR's own live cache (ignores clocks and counters)."""
     try:
-        rows = json.loads(cache_path.read_text(encoding="utf-8"))["current"][node]["remote_nodes"]
+        local = json.loads(cache_path.read_text(encoding="utf-8"))["current"][node]
     except (OSError, ValueError, KeyError, TypeError):
         return ""
+    return links_of(local) if isinstance(local, dict) and "remote_nodes" in local else ""
+
+
+def links_of(local: dict) -> str:
+    """The same signature from one node's entry in ASR's cache."""
+    rows = local.get("remote_nodes")
     pairs = rows.items() if isinstance(rows, dict) else enumerate(rows) if isinstance(rows, list) else ()
     kept = sorted((str(row.get("node", index)), str(row.get("direction", "")), str(row.get("mode", "")),
                    str(row.get("link", row.get("state", "")))) for index, row in pairs if isinstance(row, dict))
     return json.dumps(kept)
 
 
+def watcher_links(path: Path) -> str:
+    """The link signature the talker watcher keeps (a Docker node's ASR cache is inside a container)."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("links", "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def link_burst(event: Path, now: float, step: float = LINK_BURST_STEP) -> str:
+    """Changes every `step` seconds for a few seconds after a link command, then goes quiet.
+
+    ASR's cache can lag behind Asterisk, and a new link takes a moment to come up. Each change
+    makes the feed send one fresh full status, read from Asterisk itself.
+    """
+    try:
+        changed = event.stat().st_mtime
+    except OSError:
+        return ""
+    age = now - changed
+    return f"{changed}:{int(age / step)}" if 0 <= age < LINK_BURST_SECONDS else ""
+
+
 def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
            sleep: Callable[[float], None] = time.sleep, seconds: float = MAX_STREAM_SECONDS,
            links: Callable[[], str] | None = None, status: Callable[[], dict] | None = None,
+           hurry: Callable[[], bool] | None = None,
            ) -> Iterator[str]:
     """Yield one JSON line when the talker file changes, and at least once a second.
 
     With `links` and `status`, also yield a full status frame (the same status a
     status request returns) when the set of links or the current talker changes,
     at most twice a second, so the node tables follow without waiting for the
-    next status request.
+    next status request. While `hurry` says a link command has just run, they may
+    follow each other faster.
     """
     started = clock()
     last_sent, last_key = 0.0, None
@@ -169,7 +205,7 @@ def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
                 yield line
             last_key, last_sent = key, now
         if (links is not None and status is not None and build["thread"] is None
-                and now - last_status >= STATUS_MIN_SECONDS):
+                and now - last_status >= (POLL_SECONDS if hurry and hurry() else STATUS_MIN_SECONDS)):
             wanted = json.dumps([links(), frame["snapshot"].get("current_talker")], sort_keys=True)
             if status_key is None:
                 status_key = wanted  # the master's normal requests already cover the start

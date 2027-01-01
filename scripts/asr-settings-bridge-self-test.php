@@ -43,6 +43,10 @@ foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09',
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
 	// A DMR Net Bridge has its own suggested ID (never the Standard bridge's dmr_<network>) and no talkgroup question.
 	check(str_contains($controllerSource, "'_' + dmrNetwork + (path === 'net' ? '_net' : '')"), "$compatVersion DMR Net Bridge ID can clash with a Standard bridge.");
+	check(str_contains($controllerSource, 'function asrSettingsZelloUnavailable()')
+		&& str_contains($controllerSource, "strpos((string)\$action, 'zello-') === 0 && asrSettingsZelloUnavailable()")
+		&& str_contains($controllerSource, "<option value=\"zello\"<?php echo asrSettingsZelloUnavailable() ? ' disabled' : ''; ?>>"),
+		"$compatVersion offers Zello on a Docker node, where the host cannot install it.");
 	check(str_contains($controllerSource, "hidden = !isDigital || (mode === 'dmr' && path === 'net');"), "$compatVersion asks for a talkgroup on a DMR Net Bridge.");
 	check(str_contains($controllerSource, "!(\$payload['bridgeRole'] === 'net' && \$payload['destination'] === 0)"), "$compatVersion requires a talkgroup for a DMR Net Bridge.");
 	// Unified Net setup uses attribute-based input styling; implicit text inputs
@@ -122,6 +126,12 @@ check(!array_key_exists('manualDisconnect', asrSettingsPreserveManualHolds($held
 foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.14'] as $compatVersion) {
     $controller = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
     check(str_contains($controller, 'asrSettingsPreserveManualHolds($config, $current)') && str_contains($controller, 'flock($lock, LOCK_EX | LOCK_NB)'), "$compatVersion missing synchronized Settings hold preservation.");
+}
+
+// #903: a stale Settings page posting a removed Net Bridge row gets a refresh message, not an ABInfo path prompt.
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.14'] as $version) {
+    $source = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
+    check(str_contains($source, 'This Settings page is out of date. Refresh it and try again.') && strpos($source, 'This Settings page is out of date.') < strpos($source, 'needs an ABInfo path'), "$version missing stale-page message for removed Net Bridge rows (#903).");
 }
 
 // #342: a reordered save preserves only the latest same-instance qualification.
@@ -238,6 +248,10 @@ foreach([[[$soleNet],'ysf',$netLifecycle],[[$soleNet],'dmr',['available'=>false]
     $html = (string)ob_get_clean();
     check(!str_contains($html,'class="asr-bridge-delete">'), 'Unsafe shared or unknown removal enabled.');
 }
+// The Net Bridge header Remove (top right) is the same Remove Net Bridge action, not the Zello opener.
+check(substr_count($soleHtml, 'class="asr-net-remove-all asr-bridge-delete-style"') === 2
+    && !str_contains($soleHtml, 'asr-bridge-open-removal'),
+    'Net Bridge header Remove is not wired to Remove Net Bridge.');
 $netConfirmation = json_encode([array_intersect_key($netPreview,array_flip(['bridgeId','creationId','manifestDigest','deletionToken','owned']))]);
 $error = '';
 check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,$netLifecycle,$error)['missingIds'] === ['dmr_tgif_net'],
@@ -248,6 +262,81 @@ check(asrSettingsValidateDeletionPlan([$soleNet],[$unified[1]],$netConfirmation,
     'Replacing active shared transport in one save accepted.');
 check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,['available'=>true,'bridges'=>[]],$error) === null,
     'Unowned Net removal accepted.');
+// Issue 864: six DMR network Net rows on shared node 1999 (a real 641893 layout).
+$multiNames = ['dmrplus'=>'DMR+ / IPSC2','systemx'=>'System X (FreeSTAR)','amcomm'=>'AmComm','vkdmr'=>'VKDMR','custom'=>'Custom DMR Network','freedmr'=>'FreeDMR'];
+$multiRows = []; $multiPreviews = []; $multiConfirm = [];
+foreach($multiNames as $network => $title) {
+    $mid = 'dmr_' . $network . '_net';
+    $multiRows[] = ['id'=>$mid,'mode'=>'dmr','cardType'=>'dmr_net','node'=>'1999','dmrNetwork'=>$network,
+        'backendMode'=>'managed','managedNetControl'=>true,'title'=>$title . ' Net Bridge'];
+    $multiPreviews[$mid] = ['bridgeId'=>$mid,'owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),
+        'deletionToken'=>str_repeat('c',64),'resources'=>['Dedicated DMR services'],'willNotTouch'=>['Other bridges']];
+    $multiConfirm[$mid] = ['bridgeId'=>$mid,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64),'owned'=>true];
+}
+$multiLifecycle = ['available'=>true,'bridges'=>$multiPreviews];
+$standardRow = ['id'=>'dmr_tgif','mode'=>'dmr','cardType'=>'standard','node'=>'1001','title'=>'TGIF'];
+ob_start(); asrSettingsUnifiedNetBridgePanel($multiRows, 'dmr', [], [], $multiLifecycle);
+$multiHtml = (string)ob_get_clean();
+foreach(array_keys($multiPreviews) as $mid)
+    check(str_contains($multiHtml, 'data-saved-bridge-id="' . $mid . '"'), "Net row $mid is not drawn, so Save would treat it as removed.");
+check(substr_count($multiHtml, 'class="asr-bridge-delete">Remove') === 6, 'Each owned DMR Net row needs its own Remove button.');
+$all = array_merge([$standardRow], $multiRows);
+$confirmAll = json_encode(array_values($multiConfirm));
+$plan = asrSettingsValidateDeletionPlan($all, [$standardRow], $confirmAll, $multiLifecycle, $error);
+check(is_array($plan) && count($plan['queue']) === 6, 'Removing all six DMR Net rows at once was refused: ' . $error);
+$two = asrSettingsValidateDeletionPlan($all, array_merge([$standardRow], array_slice($multiRows, 2)),
+    json_encode([$multiConfirm['dmr_dmrplus_net'],$multiConfirm['dmr_systemx_net']]), $multiLifecycle, $error);
+check(is_array($two) && $two['missingIds'] === ['dmr_dmrplus_net','dmr_systemx_net'], 'Removing two Net rows was refused: ' . $error);
+// A saved row absent from the post with no confirmation is never silently removed; the message names it.
+check(asrSettingsValidateDeletionPlan($all, [$standardRow], '[]', $multiLifecycle, $error) === null
+    && str_contains($error, 'FreeDMR Net Bridge') && str_contains($error, 'nothing was saved'), 'Unposted Net rows must be refused by name: ' . $error);
+check(asrSettingsValidateDeletionPlan($all, array_merge([$standardRow], array_slice($multiRows, 1)),
+    json_encode([$multiConfirm['dmr_systemx_net']]), $multiLifecycle, $error) === null, 'A confirmation for the wrong row was accepted.');
+// Issue 902: YSF, P25, NXDN and M17 Net rows stay while DMR networks are removed.
+$ysfRow = ['id'=>'ysf_net','mode'=>'ysf','cardType'=>'ysf_net','node'=>'1999','title'=>'YSF Net Bridge'];
+$withYsf = array_merge($all, [$ysfRow]);
+check(is_array(asrSettingsValidateDeletionPlan($withYsf, array_merge([$standardRow,$ysfRow], array_slice($multiRows, 1)),
+    json_encode([$multiConfirm['dmr_dmrplus_net']]), $multiLifecycle, $error, 'custom')),
+    'Removing an inactive DMR network beside a YSF Net row was refused: ' . $error);
+check(asrSettingsValidateDeletionPlan($withYsf, array_merge([$standardRow,$ysfRow], array_slice($multiRows, 0, 4), array_slice($multiRows, 5)),
+    json_encode([$multiConfirm['dmr_custom_net']]), $multiLifecycle, $error, 'custom') === null
+    && str_contains($error, 'Switch the Net Bridge to another network first'),
+    'Removing the active DMR network while others remain must ask to switch first: ' . $error);
+check(asrSettingsNetActiveRemovalProblem($multiRows, [], $multiRows[4], 'custom') === ''
+    && asrSettingsNetActiveRemovalProblem($multiRows, [$ysfRow], $multiRows[4], 'custom') !== ''
+    && asrSettingsNetActiveRemovalProblem($multiRows, [$ysfRow], $multiRows[0], 'custom') === '',
+    'The active DMR network may only go with the last Net row of any mode.');
+ob_start(); asrSettingsUnifiedNetBridgePanel(array_merge($multiRows, [$ysfRow]), 'dmr', [], [], $multiLifecycle, 'custom');
+$ysfHtml = (string)ob_get_clean();
+check(substr_count($ysfHtml, 'class="asr-bridge-delete">Remove') === 5 && str_contains($ysfHtml, 'Switch to another network first.'),
+    'With YSF on the Net Bridge, every inactive DMR network must be removable and the active one must say to switch first.');
+$ysfOnly = asrSettingsValidateDeletionPlan([$standardRow,$ysfRow], [$standardRow], '[{"bridgeId":"ysf_net","owned":false}]',
+    ['available'=>true,'bridges'=>['ysf_net'=>['bridgeId'=>'ysf_net','owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64)]]], $error);
+check($ysfOnly === null && str_contains($error, 'YSF, P25, NXDN and M17'), 'YSF Net removal must stay refused in plain words: ' . $error);
+check(asrSettingsValidateDeletionPlan($all, [$standardRow], $confirmAll, ['available'=>true,'bridges'=>array_diff_key($multiPreviews,['dmr_vkdmr_net'=>1])], $error) === null
+    && str_contains($error, 'VKDMR'), 'An unowned Net row was not refused by name: ' . $error);
+$ordered = asrSettingsOrderDeletionQueue(array_map(static fn($r) => ['bridgeId'=>$r['id']], $multiRows), $all, 'custom');
+check(end($ordered)['bridgeId'] === 'dmr_custom_net' && count($ordered) === 6, 'The active Net network must be queued last.');
+// Issue 866: renumbering saved bridges from Settings.
+$renumberBefore = [
+    ['id'=>'ysf_1002','mode'=>'ysf','cardType'=>'standard','node'=>'1002','title'=>'YSF'],
+    ['id'=>'dmr_freedmr','mode'=>'dmr','cardType'=>'standard','node'=>'1007','title'=>'FreeDMR'],
+    ['id'=>'dstar_1006','mode'=>'dstar','cardType'=>'standard','node'=>'1006','title'=>'D-Star'],
+    ['id'=>'zello','mode'=>'zello','cardType'=>'standard','node'=>'1010','title'=>'Zello'],
+    ['id'=>'beacon','mode'=>'beacon','cardType'=>'standard','node'=>'1977','title'=>'Beacon'],
+    ['id'=>'dmr_net','mode'=>'dmr','cardType'=>'dmr_net','node'=>'1999','title'=>'DMR Net'],
+];
+$renumberAfter = static function(array $changes) use ($renumberBefore) {
+    return array_map(static function($row) use ($changes) { if(isset($changes[$row['id']])) $row['node'] = $changes[$row['id']]; return $row; }, $renumberBefore);
+};
+check(asrSettingsRenumberMoves($renumberBefore, $renumberBefore, $error) === [], 'Unchanged numbers must not renumber.');
+check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter(['ysf_1002'=>'1008','dmr_freedmr'=>'1002']), $error)
+    === ['ysf_1002'=>'1008','dmr_freedmr'=>'1002'], 'Renumber moves were not detected: ' . $error);
+check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter(['dstar_1006'=>'1012']), $error) === ['dstar_1006'=>'1012'], 'D-Star renumber was refused: ' . $error);
+foreach([['zello','Zello'],['beacon','Beacon'],['dmr_net','1999']] as [$rid, $needle]) {
+    check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter([$rid=>'1020']), $error) === null
+        && str_contains($error, $needle) && str_contains($error, 'Nothing was saved'), "Renumber of $rid was not refused plainly: $error");
+}
 check(str_contains($settingsSource, "closest('.asr-bridge-settings-row, .asr-net-mode-settings-row')")
     && str_contains($settingsSource, "if(group && !group.querySelector('.asr-net-mode-settings-row')) group.remove()"),
     'Unified mode removal does not remove the empty Settings group.');
@@ -270,9 +359,15 @@ file_put_contents($ysfHosts, "32453;KC-WIDE;test;example.net;42000\n");
 $duplicateError = '';
 $duplicateAccepted = asrSettingsValidateCustomYsfCatalog([[
 	'cardType'=>'ysf_net', 'ysfHostsPath'=>$ysfHosts,
-	'ysfCustomReflectors'=>[['id'=>'32453','name'=>'KC-WIDE','host'=>'remote.example','port'=>42000]],
+	'ysfCustomReflectors'=>[['id'=>'32453','name'=>'OTHER-NAME','host'=>'remote.example','port'=>42000]],
 ]], $duplicateError);
+$wizardError = '';
+$wizardAccepted = asrSettingsValidateCustomYsfCatalog([[
+	'cardType'=>'ysf_net', 'ysfHostsPath'=>$ysfHosts,
+	'ysfCustomReflectors'=>[['id'=>'32453','name'=>'kc-wide','host'=>'example.net','port'=>42000]],
+]], $wizardError);
 unlink($ysfHosts);
+check($wizardAccepted === true, 'The YSF Net wizard reflector (same ID and name as the installed row) blocked Settings Save (#912).');
 check($duplicateAccepted === false && str_contains($duplicateError, 'catalog destination 32453'),
 	'Duplicate custom YSF reflector was not rejected before save.');
 
@@ -404,8 +499,38 @@ check(strpos($zelloMarkup, 'not a list of signed-in Zello users') !== false && s
 ob_start();
 asrSettingsBridgePanel(['id'=>'dmr','mode'=>'dmr','cardType'=>'standard','node'=>'1002','title'=>'DMR'], [], [], ['available'=>true,'bridges'=>[]]);
 $dmrMarkup = (string)ob_get_clean();
-check(strpos($dmrMarkup, 'data-bridge-tab-label="TGIF Sessions"') !== false, 'DMR does not expose the authoritative TGIF session workflow.');
+check(strpos($dmrMarkup, 'data-bridge-tab-label="TGIF Account"') !== false, 'DMR does not expose the authoritative TGIF session workflow.');
 check((bool)preg_match('/asr-connected-client-settings"[^>]* hidden/', $dmrMarkup), 'DMR still exposes the duplicate generic client-source path.');
+
+// 865: TGIF account content only on TGIF cards; Edit DMR on every managed DMR card.
+function dmrCardMarkup($network) {
+	$id = 'dmr_' . $network;
+	$lifecycle = ['available'=>true,'bridges'=>[$id=>['bridgeId'=>$id,'owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64),'resources'=>['x'],'willNotTouch'=>['y']]]];
+	ob_start();
+	asrSettingsBridgePanel(['id'=>$id,'mode'=>'dmr','cardType'=>'standard','node'=>'1002','title'=>'Test','dmrNetwork'=>$network,'architecture'=>'direct-dvswitch','backendMode'=>'managed'], [], [], $lifecycle);
+	return (string)ob_get_clean();
+}
+foreach(['tgif', 'freedmr', 'dmrplus', 'systemx'] as $network) {
+	$card = dmrCardMarkup($network);
+	check((bool)preg_match('/asr-standard-dmr-edit" data-bridge-tab-label="Edit DMR">/', $card) && strpos($card, 'data-edit-direct-dmr=') !== false, "$network card has no Edit DMR place.");
+	$tgifHidden = (bool)preg_match('/asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Account" data-dmr-network="' . $network . '" hidden>/', $card);
+	check($network === 'tgif' ? !$tgifHidden : $tgifHidden, "TGIF Account visibility is wrong on the $network card.");
+	check(strpos($card, 'TGIF Sessions') === false || $network === 'tgif', "$network card still shows TGIF Sessions.");
+}
+check(strpos($settingsSource, "/dmr/i.test(t) ? t + ' Bridge' : t + ' DMR Bridge'") !== false, 'Default DMR card title can still repeat DMR.');
+check(strpos($settingsSource, 'The bridge is already saved: you do not need to press Save All Bridge Changes.') !== false, 'Install result does not say the bridge is already saved.');
+check(strpos($settingsSource, 'Waiting to be removed:') !== false, 'Add Bridge refusal does not name the pending change.');
+ob_start();
+asrSettingsBridgePanel(['id'=>'zello','mode'=>'zello','cardType'=>'standard','node'=>'1010','title'=>'Zello','zelloRuntimeProfile'=>'external-isolated-v1'], [], [], ['available'=>true,'bridges'=>[]]);
+check(strpos((string)ob_get_clean(), 'asr-bridge-open-removal') !== false, 'Zello card has no Remove in the same place as other cards.');
+ob_start();
+asrSettingsBridgePanel(['id'=>'beacon','mode'=>'beacon','cardType'=>'standard','node'=>'1000','title'=>'Beacon'], [], [], ['available'=>false,'bridges'=>[]]);
+$beaconCard = (string)ob_get_clean();
+check(!preg_match('/<button class="asr-bridge-delete" type="button" disabled/', $beaconCard), 'Beacon Remove in the header is still disabled.');
+ob_start();
+asrSettingsBridgePanel(['id'=>'dmr_x','mode'=>'dmr','cardType'=>'standard','node'=>'1002','title'=>'X'], [], [], ['available'=>false,'bridges'=>[]]);
+$beaconCard = (string)ob_get_clean();
+check(strpos($beaconCard, 'asr-bridge-removal-reason') !== false && strpos($beaconCard, 'Remove is unavailable') !== false, 'A blocked Remove does not say why.');
 check(strpos($dmrMarkup, 'name="bridgeDetailTitle[]"') !== false, 'Advanced client/talker heading lost its round-trip field name.');
 
 $display = postedBridge(['bridgeMode' => ['p25'], 'bridgeBackendMode' => ['display_only']]);
@@ -682,6 +807,27 @@ check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'other.exampl
 check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'https,http']), ['node.example']) === 'http', 'Ambiguous forwarded scheme trusted.');
 check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'http']), ['node.example']) === 'http', 'Plain HTTP treated as TLS.');
 check(asrSettingsRequestScheme(['HTTPS'=>'on'], []) === 'https', 'Direct TLS rejected.');
+// Docker: the Tailscale Serve proxy arrives from the exact bridge gateway listed in the root-owned file.
+$dockerProxy = array_replace($proxy, ['REMOTE_ADDR'=>'172.21.0.1']);
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.1']) === 'https', 'Listed Docker gateway TLS rejected.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'node.example:8443']), ['node.example:8443']) === 'https', 'Listed Serve port rejected.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'node.example:8443']), ['node.example']) === 'http', 'Unlisted Serve port trusted.');
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], []) === 'http', 'Unlisted Docker gateway trusted.');
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.2']) === 'http', 'Neighbouring address trusted.');
+check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.0/16']) === 'http', 'Address range trusted.');
+check(asrSettingsRequestScheme($dockerProxy, [], ['172.21.0.1']) === 'http', 'Gateway trusted for an unlisted host.');
+check(asrSettingsRequestScheme(array_replace($dockerProxy, ['HTTP_X_FORWARDED_PROTO'=>'http']), ['node.example'], ['172.21.0.1']) === 'http', 'Gateway plain HTTP treated as TLS.');
+check(asrSettingsRequestScheme(array_replace($dockerProxy, ['REMOTE_ADDR'=>'not-an-ip']), ['node.example'], ['not-an-ip']) === 'http', 'Invalid address trusted.');
+// Every compat overlay carries the same proxy trust code as the one under test.
+$schemeCode = static function(string $file): string {
+	$source = (string) file_get_contents($file);
+	preg_match('/function asrSettingsRootOwnedLines.*?\nfunction asrSettingsRequestScheme.*?\n}\n/s', $source, $match);
+	return $match[0] ?? '';
+};
+$reference = $schemeCode($settingsDir . '/settings-controller.php');
+check($reference !== '' && str_contains($reference, 'trusted-proxies'), 'Proxy trust code missing.');
+foreach(glob($root . '/compat/allscan-v*/asr-settings/settings-controller.php') ?: [] as $overlay)
+	check($schemeCode($overlay) === $reference, 'Proxy trust code differs in ' . basename(dirname(dirname($overlay))) . '.');
 
 
 $_POST = [
@@ -946,5 +1092,155 @@ $runtimeBlock = $runtimeStart === false || $runtimeEnd === false ? '' : substr($
 check(str_contains($runtimeBlock, 'if (!readOk())') && str_contains($runtimeBlock, "'bridges' => []")
     && str_contains($runtimeBlock, "'protectedBanIdentities' => []") && str_contains($runtimeBlock, "'resourceWarnings' => []"),
     'Signed-out runtime config on a private node is not limited to branding.');
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $prgFile) {
+    $prgSource = (string) file_get_contents($prgFile);
+    check(str_contains($prgSource, 'header(\'Location: \' . $prgTarget, true, 303)')
+        && str_contains($prgSource, 'asr_settings_saved')
+        && str_contains($prgSource, 'if(!empty($saveOk) && ($_SERVER[\'REQUEST_METHOD\'] ?? \'\') === \'POST\''),
+        basename(dirname(dirname($prgFile))) . ': a successful Settings save redirects (303) so a refresh cannot resend the form.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $dragFile) {
+    $dragSource = (string) file_get_contents($dragFile);
+    check(str_contains($dragSource, 'window.scrollBy(0, -Math.ceil((80 - event.clientY) / 4) - 4)')
+        && str_contains($dragSource, 'targetIsAbove ? event.clientY >= mid : event.clientY <= mid')
+        && str_contains($dragSource, 'Accept the drop everywhere over the list'),
+        basename(dirname(dirname($dragFile))) . ': dragging a bridge card accepts drops in gaps, scrolls near the page edge and does not flip between cards.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $keepFile) {
+    $keepSource = (string) file_get_contents($keepFile);
+    check(str_contains($keepSource, "A save must not erase what the installer recorded")
+        && str_contains($keepSource, "'mmdvmService', 'analogBridgeService', 'emulatorService'")
+        && str_contains($keepSource, "\$rawCardType !== 'ysf_net'"),
+        basename(dirname(dirname($keepFile))) . ': a Settings save can erase the service names the installer recorded.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $serverFile) {
+    $serverSource = (string) file_get_contents($serverFile);
+    if(!str_contains($serverSource, 'data-bridge-setup-dmr-options-field')) continue;
+    check(str_contains($serverSource, 'asr-setup-dmr-net-button') && str_contains($serverSource, 'Add Another DMR Network') && str_contains($serverSource, 'data-bridge-setup-path-note'), 'The Add Another DMR Network button or the greyed-out Net Bridge note is missing.');
+    check(str_contains($serverSource, "var optionsDefault = isDmr ? (dmrOptionDefaults[dmrNetwork] || '') : '';") && str_contains($serverSource, "\$payload['host'] = 'hot.vkdmr.com'; \$payload['port'] = 55555;"), 'VKDMR server, port and options must also fill in for a Net Bridge row and when the form sends them blank.');
+    check(str_contains($serverSource, "if(serverList.length === 1) { serverSelect.value = '0'") && str_contains($serverSource, "'label' => 'VKDMR hotspots'") && !str_contains($serverSource, 'Hotspots (hot.vkdmr.com)'), 'A network with one server (VKDMR) must pick it automatically and its label must not repeat the host.');
+    check(str_contains($serverSource, "path === 'net' && (mode !== 'dmr' || dmrNetwork === 'tgif')) { setupPath.value = 'standard'") && strpos($serverSource, "setupPath.value = 'standard'; path = 'standard'; }\n\t\tif(setupId) setupId.value") !== false, 'The default bridge ID and card title must follow the Bridge Type after Net Bridge is switched off for TGIF.');
+    check(str_contains($adminCss, '.asr-unified-net-bridge-header { flex-direction: column') && str_contains($adminCss, '.asr-setup-dmr-net-button:disabled') && str_contains($adminCss, '.asr-net-row-remove:disabled') && str_contains($serverSource, 'asrSettingsNetRemovalShort($rowWhy)'), 'The Net Bridge card header must stack on phones, disabled buttons must look disabled, and a refused Remove must say why next to the button.');
+    check(str_contains($serverSource, 'All DMR networks are already on your Net Bridge.') && str_contains($serverSource, 'button.disabled = !left') && str_contains($serverSource, 'That network is already on your Net Bridge. Use Edit DMR on its card to change it.') && str_contains($serverSource, 'data-bridge-restart-note'), 'Add Another DMR Network must disable itself when every network is installed, the server must refuse a duplicate Net entry, and the AllStar-interruption line must be hidden when adding to an existing Net Bridge.');
+    check(str_contains($serverSource, 'function asrSettingsDmrServerCatalog()')
+        && str_contains($serverSource, 'data-bridge-setup-server-field')
+        && str_contains($serverSource, "dmrOptionDefaults = {dmrplus: 'StartRef=4000;RelinkTime=15;UserLink=1;', vkdmr: 'StartRef=4000;RelinkTime=15;UserLink=1;'}")
+        && str_contains($serverSource, "dmrNetwork === 'vkdmr') ? '55555'")
+        && str_contains($serverSource, "input.value === (input.dataset.auto || '')"),
+        basename(dirname(dirname($serverFile))) . ': the DMR form offers each network\'s server list, fills the public password, never replaces a typed value, and pre-fills the DMR+ and VKDMR options and port.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $keepTgFile) {
+    $keepTgSource = (string) file_get_contents($keepTgFile);
+    if(!str_contains($keepTgSource, 'data-bridge-setup-dmr-options-field')) continue;
+    check(str_contains($keepTgSource, 'data-bridge-setup-keep-tg-field')
+        && str_contains($keepTgSource, "['freedmr', 'systemx'].indexOf(dmrNetwork) !== -1")
+        && str_contains($keepTgSource, "'TS' + slot + '=' + tg + ';'")
+        && str_contains($keepTgSource, 'Network Options already has your own text, so it was left alone.'),
+        basename(dirname(dirname($keepTgFile))) . ': the Keep my talkgroup connected choice is missing or can replace typed options.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $catalogFile) {
+    $catalogSource = (string) file_get_contents($catalogFile);
+    $catalogStart = strpos($catalogSource, 'function asrSettingsDmrServerCatalog()');
+    $catalogEnd = strpos($catalogSource, 'function asrSettingsValidateDeletionPlan(');
+    if($catalogStart === false || $catalogEnd === false) continue;
+    $catalogName = basename(dirname(dirname($catalogFile)));
+    $catalogCode = substr($catalogSource, $catalogStart, $catalogEnd - $catalogStart);
+    check(!preg_match('/brandmeister/i', $catalogCode), $catalogName . ': a BrandMeister server is in the DMR server lists.');
+    static $catalogCopy = 0;
+    $catalogCopy++;
+    $catalogTemp = tempnam(sys_get_temp_dir(), 'asr-catalog-');
+    file_put_contents($catalogTemp, "<?php\n" . str_replace('function asrSettingsDmrServerCatalog()', 'function asrSettingsDmrServerCatalogUnderTest' . $catalogCopy . '()', $catalogCode));
+    require $catalogTemp;
+    unlink($catalogTemp);
+    $catalogLists = call_user_func('asrSettingsDmrServerCatalogUnderTest' . $catalogCopy);
+    check(array_keys($catalogLists) === array('freedmr', 'vkdmr', 'dmrplus', 'systemx', 'amcomm', 'adn'), $catalogName . ': unexpected networks in the DMR server lists (TGIF and Custom have none).');
+    check(($catalogLists['vkdmr'][0]['host'] ?? '') === 'hot.vkdmr.com' && ($catalogLists['vkdmr'][0]['port'] ?? 0) === 55555, $catalogName . ': VKDMR hotspot server is not hot.vkdmr.com:55555.');
+    foreach($catalogLists as $catalogNetwork => $catalogEntries) {
+        check(count($catalogEntries) >= ($catalogNetwork === 'vkdmr' ? 1 : 10), $catalogName . ': ' . $catalogNetwork . ' server list is too short.');
+        foreach($catalogEntries as $catalogEntry) {
+            check(preg_match('/^[A-Za-z0-9.-]+$/', $catalogEntry['host']) === 1 && !preg_match('/(^|\.)bm[0-9]*\./i', $catalogEntry['host']), $catalogName . ': bad host in the ' . $catalogNetwork . ' list: ' . $catalogEntry['host']);
+            check(trim($catalogEntry['label']) !== '' && $catalogEntry['port'] >= 1 && $catalogEntry['port'] <= 65535, $catalogName . ': bad label or port in the ' . $catalogNetwork . ' list.');
+        }
+    }
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $keepFile) {
+    $keepSource = (string) file_get_contents($keepFile);
+    check(str_contains($keepSource, "A save must not erase what the installer recorded")
+        && str_contains($keepSource, "'mmdvmService', 'analogBridgeService', 'emulatorService'")
+        && str_contains($keepSource, "\$rawCardType !== 'ysf_net'"),
+        basename(dirname(dirname($keepFile))) . ': a Settings save can erase the service names the installer recorded.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $dragFile) {
+    $dragSource = (string) file_get_contents($dragFile);
+    check(str_contains($dragSource, 'window.scrollBy(0, -Math.ceil((80 - event.clientY) / 4) - 4)')
+        && str_contains($dragSource, 'targetIsAbove ? event.clientY >= mid : event.clientY <= mid')
+        && str_contains($dragSource, 'Accept the drop everywhere over the list'),
+        basename(dirname(dirname($dragFile))) . ': dragging a bridge card accepts drops in gaps, scrolls near the page edge and does not flip between cards.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $limitFile) {
+    $limitSource = (string) file_get_contents($limitFile);
+    $limitName = basename(dirname(dirname($limitFile)));
+    $limitStart = strpos($limitSource, 'function asrSettingsExpandBridgeRowsPost(');
+    $limitEnd = strpos($limitSource, 'function asrSettingsInstallLimitError(');
+    check($limitStart !== false && $limitEnd !== false && str_contains($limitSource, "define('ASR_MAX_BRIDGES', 100);")
+        && str_contains($limitSource, 'if(!asrSettingsExpandBridgeRowsPost($error)) return [];')
+        && str_contains($limitSource, "asrSettingsInstallLimitError(\$payload)"),
+        $limitName . ': the bridge limit, the one-field bridge rows post or the install-time limit check is missing.');
+    if($limitStart === false || $limitEnd === false) continue;
+    static $limitCopy = 0;
+    $limitCopy++;
+    if(!defined('ASR_MAX_BRIDGES')) define('ASR_MAX_BRIDGES', 100);
+    $limitTemp = tempnam(sys_get_temp_dir(), 'asr-limit-');
+    file_put_contents($limitTemp, "<?php\n" . str_replace('function asrSettingsExpandBridgeRowsPost(', 'function asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy . '(', substr($limitSource, $limitStart, $limitEnd - $limitStart)));
+    require $limitTemp;
+    unlink($limitTemp);
+    $expand = 'asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy;
+    $mkRows = static function(int $n): array {
+        $fields = ['bridgeId' => [], 'bridgeTitle' => [], 'bridgeMmdvmService' => []];
+        for($i = 0; $i < $n; $i++) { $fields['bridgeId'][] = 'row_' . $i; $fields['bridgeTitle'][] = 'Title ' . $i; $fields['bridgeMmdvmService'][] = ''; }
+        return ['rows' => $n, 'fields' => $fields];
+    };
+    foreach([24, 100] as $rowCount) {
+        $_POST = ['bridgeRowsJson' => json_encode($mkRows($rowCount))];
+        $err = '';
+        check($expand($err) === true && $err === '' && count($_POST['bridgeId']) === $rowCount && $_POST['bridgeTitle'][$rowCount - 1] === 'Title ' . ($rowCount - 1) && !isset($_POST['bridgeRowsJson']),
+            $limitName . ': ' . $rowCount . ' bridge rows sent as one field were not restored intact.');
+    }
+    $_POST = ['bridgeRowsJson' => json_encode($mkRows(101))]; $err = '';
+    check($expand($err) === false && str_contains($err, 'A maximum of 100 bridge cards'), $limitName . ': 101 rows were not refused with the limit message.');
+    $broken = $mkRows(24); $broken['rows'] = 25;
+    $_POST = ['bridgeRowsJson' => json_encode($broken)]; $err = '';
+    check($expand($err) === false && str_contains($err, 'No settings were saved'), $limitName . ': a row count that does not match was accepted.');
+    $_POST = ['bridgeRowsJson' => substr(json_encode($mkRows(24)), 0, 500)]; $err = '';
+    check($expand($err) === false && str_contains($err, 'No settings were saved'), $limitName . ': a cut-off bridge list was accepted.');
+    $_POST = ['bridgeId' => ['a', 'b'], 'bridgeRowsExpected' => '3']; $err = '';
+    check($expand($err) === false, $limitName . ': a plain post with a wrong row count was accepted.');
+    $_POST = ['bridgeId' => ['a', 'b']]; $err = '';
+    check($expand($err) === true, $limitName . ': a plain short post was refused.');
+    $_POST = [];
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $netFile) {
+    $netSource = (string) file_get_contents($netFile);
+    check(str_contains($netSource, '<option value="net">Net Bridge (shared, node 1999)</option>')
+        && str_contains($netSource, "netOption.disabled = mode !== 'dmr' || dmrNetwork === 'tgif'")
+        && str_contains($netSource, "values.set('setupBridgePath', 'standard')"),
+        basename(dirname(dirname($netFile))) . ': Add Bridge cannot add a DMR network to the Net Bridge.');
+}
+
+$limitRows = [];
+for($i = 0; $i < 100; $i++) $limitRows[] = ['id' => 'row_' . $i];
+check(asrSettingsInstallLimitErrorFor(array_slice($limitRows, 0, 99), ['bridgeId' => 'brand_new']) === '', 'An install under the bridge limit was refused.');
+check(str_contains(asrSettingsInstallLimitErrorFor($limitRows, ['bridgeId' => 'brand_new']), 'A maximum of 100 bridge cards') && str_contains(asrSettingsInstallLimitErrorFor($limitRows, []), 'Nothing was installed'), 'A new install past the bridge limit was not refused with a clear message.');
+check(asrSettingsInstallLimitErrorFor($limitRows, ['bridgeId' => 'row_7']) === '', 'Re-installing an existing card at the bridge limit was refused.');
 
 echo "ASR bridge Settings self-test passed\n";

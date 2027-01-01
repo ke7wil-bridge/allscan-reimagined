@@ -33,6 +33,8 @@ function asr_ysf_net_control_statuses() { return []; }
 function asr_secure_service_runtime_json($path, $directory) {
     if ($path === '/opt/allscan-reimagined-bridges/zello/dashboard/external-dashboard.json')
         return $GLOBALS['external'] ?? null;
+    if ($path === '/run/allscan-reimagined-bridge-control/zello-dashboard.json')
+        return $GLOBALS['published'] ?? null;
     return null;
 }
 function asr_zello_connection_evidence($runtime, $now) { return true; }
@@ -49,7 +51,8 @@ try {
     $old = ['name'=>'N0OLD','last_seen_epoch'=>$now-115200];
     $old2 = ['name'=>'N0OLD2','last_seen_epoch'=>$now-129600];
     $fresh = ['name'=>'N0NEW','last_tx_epoch'=>$now-10];
-    $recent = ['name'=>'N0RECENT','last_seen_epoch'=>$now-7200];
+    $recent = ['name'=>'N0RECENT','last_seen_epoch'=>$now-3500];
+    $overAnHour = ['name'=>'N0HOUR','last_seen_epoch'=>$now-3700];
     $future = ['name'=>'N0FUTURE','last_tx_epoch'=>$now+1000];
     $event = ['name'=>'N0OLD','epoch'=>$now-115200,'duration_seconds'=>4];
     file_put_contents($dir.'/connected-clients.json', json_encode(['zello'=>[$fresh], 'ysf'=>[['name'=>'N0YSF','last_seen_epoch'=>$now-10]], '_asr_meta'=>['zello'=>['kind'=>'recent','mode'=>'zello'],'ysf'=>['kind'=>'current','mode'=>'ysf']]]));
@@ -63,7 +66,7 @@ try {
     $write([$old,$old2]); $payload=asr_bridge_status_payload();
     check($payload['clientCounts']['zello'] === 0 && $payload['clients']['zello'] === [] && $payload['bridge']['zello']['recent_users'] === [], 'stale Zello records survived or counted');
     check($payload['bridge']['zello']['last_source_epoch'] === $event['epoch'] && count($payload['bridge']['zello']['tx_events']) === 1, 'history/activity evidence altered');
-    $write([$fresh,$recent,$old,$future,['name'=>'N0UNKNOWN'],['last_tx_epoch'=>$now]]); $payload=asr_bridge_status_payload();
+    $write([$fresh,$recent,$overAnHour,$old,$future,['name'=>'N0UNKNOWN'],['last_tx_epoch'=>$now]]); $payload=asr_bridge_status_payload();
     check($payload['clientCounts']['zello'] === 0 && count($payload['clients']['zello']) === 2, 'fresh talkers must remain history, not connected users');
     check($payload['clients']['zello'] === $payload['bridge']['zello']['recent_users'] && $payload['clientMeta']['zello']['kind'] === 'recent', 'history provenance or card rows differ');
     check($payload['bridge']['zello']['online'] === true && $payload['clientCounts']['ysf'] === 1, 'online state or other bridge count changed');
@@ -93,6 +96,15 @@ try {
     $payload=asr_bridge_status_payload();
     check($payload['bridge']['zello']['online']===null && !$payload['bridge']['zello']['active'], 'stale external evidence accepted');
     check(!asr_zello_fast_relay_payload()['active'], 'stale fast relay accepted');
+    check(count($payload['bridge']['zello']['recent_users'])===1 && $payload['bridge']['zello']['audio_meter']===null
+        && count(asr_bridge_clients_payload()['zello'])===1, 'one late sample blanked the recent talkers');
+    $GLOBALS['external']['sampleEpoch']=$sample-61;
+    check(asr_zello_external_dashboard()===null, 'abandoned feed still used');
+    // Docker: the published host file is used, so no broker call is needed.
+    $GLOBALS['published']=['schema'=>1,'sampleEpoch'=>microtime(true)] + $GLOBALS['external'];
+    $GLOBALS['published']['sampleEpoch']=microtime(true); $GLOBALS['external']=null;
+    check((asr_zello_external_dashboard()['status']['channelReady'] ?? null)===true, 'published host snapshot ignored');
+    $GLOBALS['external']=$GLOBALS['published']; $GLOBALS['published']=null;
     $GLOBALS['external']['sampleEpoch']=$sample+60;
     check(asr_zello_external_dashboard()===null, 'future external sample accepted');
     echo "Zello connected-count and external dashboard API regression: PASS\n";

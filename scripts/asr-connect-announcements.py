@@ -48,6 +48,8 @@ MARKERS = (
     (re.compile(r"^[ \t]*; BEGIN ASR BRIDGE "), re.compile(r"^[ \t]*; END ASR BRIDGE ")),
     (re.compile(r"^[ \t]*; ASR BRIDGE SETUP BEGIN "), re.compile(r"^[ \t]*; ASR BRIDGE SETUP END ")),
     (re.compile(r"^[ \t]*; ASR MANAGED BEGIN "), re.compile(r"^[ \t]*; ASR MANAGED END ")),
+    # The Beacon planner owns its block exactly; never rewrite it (#867).
+    (re.compile(r"^[ \t]*; >>> QSO One Beacon link"), re.compile(r"^[ \t]*; <<< QSO One Beacon link")),
 )
 HEADER = re.compile(r"^[ \t]*\[([0-9]{1,7})\]")
 ANY_HEADER = re.compile(r"^[ \t]*\[")

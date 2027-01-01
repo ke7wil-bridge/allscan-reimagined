@@ -49,7 +49,7 @@ HOST_FILES = (
     "asr-bridge-runtime-sources.py", "asr-bridge-setup-digital.py",
     "asr-bridge-setup-digital-render.py", "asr-bridge-setup-digital-install.py",
     "asr-ambe-usb-server.py",
-    "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py",
+    "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py", "asr-bridge-renumber.py",
     "asr-bridge-setup-dmr.py", "asr-bridge-setup-dmr-render.py", "asr-bridge-setup-dmr-install.py",
     "asr-dmr-standalone-admin-adapter.py",
     "asr-dmr-net-networks.py",
@@ -62,7 +62,8 @@ HOST_FILES = (
     "asr-maintenance-m17-adapter.py",
     "asr-maintenance-m17-proof.py",
     "asr-maintenance-status.py",
-    "asr-echolink-setup.py",
+    "asr-echolink-setup.py", "asr-container-zello-dashboard.py", "asr-zello-session-patch.py",
+    "asr-bridge-setup-zello.py", "asr-bridge-setup-zello-install.py", "asr-bridge-setup-zello-isolated.py",
 )
 CONTROL_FILES = (
     "asr-bridge-control.py",
@@ -72,6 +73,15 @@ CONTROL_FILES = (
     "asr-net-bridge-mode-control.py",
 )
 SUPPORT_FILES = ("asr_bridge_status.py",)
+# Zello's isolated runtime pair (Docker nodes, #891): staged only; the Zello
+# installer provisions the account, unit and firewall when an admin applies it.
+ZELLO_ISOLATED_FILES = (
+    "asr-zello-service-manager.py", "asr-zello-service-peer.py", "asr-zello-channel-proxy.py",
+    "asr-zello-channel-adapter.py", "asr-zello-dashboard-stage.py", "asr-zello-namespace-transport.py",
+    "asr-zello-usrp-adapter.py", "asr-zello-runtime-supervisor.py", "asr-zello-docker-pair.py",
+    "asr-zello-pair-lifecycle.py", "asr-zello-egress.py",
+)
+ZELLO_UNIT = "allscan-reimagined-zello-isolated.service"
 SERVICE_USER = "asr-bridge"
 DOCKER_STATE_DIRECTORIES = (
     Path("/var/cache/allscan-reimagined/docker-home"),
@@ -283,6 +293,25 @@ def ensure_service_account() -> None:
     group = grp.getgrnam(SERVICE_USER)
     if account.pw_uid == 0 or account.pw_gid != group.gr_gid:
         raise RuntimeError("container bridge service account is unsafe")
+
+
+def ensure_zello_account() -> None:
+    """Dedicated locked identity for the isolated Zello service (root step only;
+    the broker sandbox cannot edit /etc/passwd). Never reuses or deletes one."""
+    name = "asr-zello-isolated"
+    try:
+        pwd.getpwnam(name)
+        return
+    except KeyError:
+        pass
+    try:
+        grp.getgrnam(name)
+    except KeyError:
+        subprocess.run(["/usr/sbin/useradd", "--system", "--user-group", "--no-create-home",
+                        "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name],
+                       check=True, capture_output=True, timeout=30)
+    else:
+        raise RuntimeError("orphaned Zello service group requires administrator review")
 
 
 def migrate_managed_log_ownership(account: pwd.struct_passwd) -> None:
@@ -787,6 +816,24 @@ def install(profile, *, preserve_bridge_runtime: bool = False,
         if not source.is_file() or source.is_symlink():
             raise RuntimeError(f"required host backend file is missing: {name}")
         atomic_bytes(DEST / name, source.read_bytes(), 0o755)
+    zello_dir = DEST / "zello-isolated"
+    if zello_dir.is_symlink() or (zello_dir.exists() and not zello_dir.is_dir()):
+        raise RuntimeError("Zello staging directory is unsafe")
+    zello_dir.mkdir(mode=0o755, exist_ok=True)
+    for name in ZELLO_ISOLATED_FILES:
+        source = HERE / name
+        if not source.is_file() or source.is_symlink():
+            raise RuntimeError(f"required Zello file is missing: {name}")
+        atomic_bytes(zello_dir / name, source.read_bytes(), 0o755)
+    unit_source = HERE / "systemd" / ZELLO_UNIT
+    if not unit_source.is_file() or unit_source.is_symlink():
+        raise RuntimeError("required Zello service unit is missing")
+    atomic_bytes(zello_dir / ZELLO_UNIT, unit_source.read_bytes(), 0o644)
+    # Tell the web tier what this host can do, so Zello turns itself on only
+    # when this broker really supports it. Root-owned, replaced atomically.
+    atomic_bytes(profile.asr_config / "host-capabilities.json",
+                 (json.dumps({"schema": 1, "zello": 1, "zelloPending": 1}, sort_keys=True) + "\n").encode(), 0o644)
+    ensure_zello_account()
     m17_command = [str(DEST / "asr-m17-hosts-update.py")]
     if (m17_catalog_file is None) != (m17_catalog_sha256 is None):
         raise RuntimeError("offline M17 catalog path and SHA-256 are required together")
@@ -850,7 +897,7 @@ SocketGroup={group}
 DirectoryMode=0750
 RemoveOnStop=true
 Accept=yes
-MaxConnections=4
+MaxConnections=8
 
 [Install]
 WantedBy=sockets.target
@@ -874,7 +921,7 @@ PrivateTmp=true
 ProtectHome=read-only
 ProtectSystem=strict
 BindPaths={profile.asterisk_config} {profile.asr_config} {profile.runtime_host_root}
-ReadWritePaths={profile.asterisk_config} {profile.asr_config} {profile.runtime_host_root} /etc/systemd/system /etc/mosquitto /opt /var/cache/allscan-reimagined /var/lib/allscan-reimagined /var/lib/mmdvm /var/log/allscan-reimagined /var/log/mmdvm /run
+ReadWritePaths={profile.asterisk_config} {profile.asr_config} {profile.runtime_host_root} /etc/allscan-reimagined /etc/systemd/system /etc/mosquitto /opt /var/cache/allscan-reimagined /var/lib/allscan-reimagined /var/lib/mmdvm /var/log/allscan-reimagined /var/log/mmdvm /run
 TimeoutStartSec=1200
 TasksMax=128
 MemoryMax=2G

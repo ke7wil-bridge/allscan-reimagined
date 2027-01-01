@@ -95,7 +95,7 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images,
     plan = planner.plan(root, settings, require_compose=False)
     # First activation is fresh-only. Existing managed/legacy installation
     # migration must have a separate, verified stop-and-restore transaction.
-    cfg = json.loads((root / planner.CONFIG.lstrip("/")).read_text())
+    cfg = json.loads(planner.rooted(root, planner.CONFIG).read_text())
     existing = [b for b in cfg.get("bridges", []) if isinstance(b, dict)
                 and str(b.get("mode", "")).lower() == "zello"]
     if existing and not migration:
@@ -105,7 +105,7 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images,
     # The legacy renderer can upsert an existing marked doorway. The
     # independent profile is fresh-only, so do not adopt stale blocks or
     # existing node mappings even if the Settings card was deleted.
-    rpt = (root / planner.RPT.lstrip("/")).read_text(encoding="utf-8")
+    rpt = planner.rooted(root, planner.RPT).read_text(encoding="utf-8")
     node = plan["bridgeNode"]
     if (not migration and (re.search(r"(?m)^[ 	]*; ASR BRIDGE SETUP (?:BEGIN|END) zello[ 	]*$", rpt)
             or re.search(rf"(?m)^[ 	]*\[{node}\](?:[ 	]*\([^\n]*\))?[ 	]*(?:;[^\n]*)?$", rpt)
@@ -171,7 +171,7 @@ def migration_doorway(prior, rendered, node):
     return prior[:old[0].start()] + prefix + new[0].group() + prior[old[0].end():]
 
 
-def render(root, plan, secrets, planner, legacy, *, uid, gid, unit):
+def render(root, plan, secrets, planner, legacy, *, uid, gid, unit, container=None, policy_dir=None):
     if plan["runtime"]["contract"] != PROFILE:
         raise ValueError("incorrect isolated Zello runtime profile")
     if any(type(x) is not int or not 0 < x < 2**31 for x in (uid,gid)):
@@ -186,11 +186,16 @@ def render(root, plan, secrets, planner, legacy, *, uid, gid, unit):
                "inbound_db":settings["zello_to_asl_gain_db"],"outbound_db":settings["asl_to_zello_gain_db"]}
     manager = {"schema":1,"uid":uid,"gid":gid,
                **{k:plan["runtime"][k] for k in ("runtimeImage","trustedImage")}}
+    if container:
+        # Docker node: the manager joins this container's network namespace.
+        manager["asteriskContainer"] = container
+        if policy_dir:
+            manager["policyDir"] = str(policy_dir)
     def encode(value):
         return (json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode()
     outputs = planner.integration_files(root, plan)
     if plan.get("legacyMigration") is True:
-        prior = (root / planner.RPT.lstrip("/")).read_bytes().decode("utf-8")
+        prior = planner.rooted(root, planner.RPT).read_bytes().decode("utf-8")
         data, mode = outputs[planner.RPT]
         outputs[planner.RPT] = (migration_doorway(prior, data.decode("utf-8"),
                                                  plan["bridgeNode"]).encode(), mode)
@@ -410,6 +415,67 @@ def retirement_evidence(root, plan, outputs, legacy, planner, uid, *, existing=F
             "files":{p:digest_bytes(v[0]) for p,v in outputs.items() if p not in shared}}
 
 
+class RetirementRefused(ValueError):
+    """Carries a plain, safe sentence that Settings may show to the user."""
+
+
+# Files an older (non-isolated) Zello install and the audio meter left inside
+# the bridge folder. They are recognised by exact name only; anything else in
+# that folder still stops the removal.
+LEFTOVER_FILES = frozenset({
+    BASE+"/compose.yml",
+    BASE+"/secrets/zello.json", BASE+"/secrets/zello.key",
+    BASE+"/runtime/audio-meter.json", BASE+"/runtime/status.json",
+})
+LEFTOVER_DIRS = frozenset({BASE+"/secrets", BASE+"/runtime"})
+
+
+def retirement_refusal(logical):
+    return RetirementRefused(
+        "Zello was not removed and nothing was changed: the Zello folder holds an item ASR did not "
+        "create ("+logical+"). Move or delete it yourself if you are sure, then check removal again.")
+
+
+def retirement_leftovers(root, legacy, planner):
+    """Exact, read-only inventory of known leftovers: ({path: sha256}, {dir: meta}).
+
+    Regular root-owned files and directories only: no symlinks, mounts, hard
+    links, group/world write, oversized files or unknown names."""
+    uid=root.stat().st_uid
+    base=legacy.rooted(root,BASE)
+    planned_children={Path(p).name for p in directory_spec(1,1,1) if str(Path(p).parent)==BASE}
+    files={}
+    dirs={}
+    if not base.is_dir():
+        return files,dirs
+    for child in sorted(base.iterdir()):
+        logical=BASE+"/"+child.name
+        if child.name in planned_children:
+            continue
+        info=child.lstat()
+        if logical in LEFTOVER_FILES:
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_nlink!=1
+                    or info.st_mode&0o022 or info.st_size>2*1024*1024):
+                raise retirement_refusal(logical)
+            files[logical]=digest_bytes(child.read_bytes())
+        elif logical in LEFTOVER_DIRS:
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=uid or info.st_mode&0o022
+                    or os.path.ismount(child)):
+                raise retirement_refusal(logical)
+            dirs[logical]=[info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode)]
+            for inner in sorted(child.iterdir()):
+                inner_logical=logical+"/"+inner.name
+                inner_info=inner.lstat()
+                if (inner_logical not in LEFTOVER_FILES or not stat.S_ISREG(inner_info.st_mode)
+                        or inner_info.st_uid!=uid or inner_info.st_nlink!=1
+                        or inner_info.st_mode&0o022 or inner_info.st_size>2*1024*1024):
+                    raise retirement_refusal(inner_logical)
+                files[inner_logical]=digest_bytes(inner.read_bytes())
+        else:
+            raise retirement_refusal(logical)
+    return files,dirs
+
+
 def retirement_preview(root, legacy, planner):
     """Read-only, exact retirement plan. Never remove shared ASL resources.
 
@@ -477,8 +543,11 @@ def retirement_preview(root, legacy, planner):
     for match in sorted([blocks[0],maps[0]],key=lambda m:m.start(),reverse=True):
         revised=revised[:match.start()]+revised[match.end():]
     cfg["bridges"]=[b for b in rows if b.get("id")!="zello"]
+    leftover_files,leftover_dirs=retirement_leftovers(root,legacy,planner)
     result={"bridgeId":"zello","bridgeNode":node,"service":HostLifecycle.SERVICE,
             "serviceUid":evidence["serviceUid"],"ownedFiles":sorted(dedicated),
+            "leftoverFiles":sorted(leftover_files),
+            "_leftovers":{"files":leftover_files,"directories":leftover_dirs},
             "recordSha256":digest_bytes(record_path.read_bytes()),
             "configSha256":digest_bytes(config_raw),"rptSha256":digest_bytes(rpt_raw),
             "preserve":["local images","service account","shared policies","chan_usrp module",
@@ -528,10 +597,12 @@ def retirement_read(root, legacy, planner):
             or not isinstance(data["before"],dict) or set(data["before"])!=shared
             or not all(sha(v) for v in data["before"].values())
             or not isinstance(data["after"],dict) or set(data["after"])!=shared
-            or not isinstance(data["owned"],dict) or set(data["owned"])!=owned
+            or not isinstance(data["owned"],dict) or not owned<=set(data["owned"])
+            or not set(data["owned"])-owned<=LEFTOVER_FILES
             or not all(sha(v) for v in data["owned"].values())
             or not isinstance(data["directories"],dict)
-            or set(data["directories"])!=set(directory_spec(1,1,1))
+            or not set(directory_spec(1,1,1))<=set(data["directories"])
+            or not set(data["directories"])-set(directory_spec(1,1,1))<=LEFTOVER_DIRS
             or not isinstance(data["generated"],dict)):
         raise ValueError("invalid retirement journal")
     allowed={p+"/"+name for p,names in retirement_generated().items() for name in names}
@@ -594,7 +665,7 @@ def retirement_scan(root,legacy,data,*,capture=False):
             if name in dirs or name in fixed:
                 continue
             if child.name not in generated.get(logical,set()):
-                raise ValueError("unexpected retirement directory contents")
+                raise retirement_refusal(name)
             info=child.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
                     or info.st_uid!=meta[0] or info.st_mode&0o022
@@ -626,11 +697,28 @@ def retirement_validate_files(root,legacy,data):
             raise ValueError("owned file changed during retirement")
 
 
+def retirement_adopt_leftovers(root,legacy,planner,data):
+    """A journal written before leftovers were recognised gains them here,
+    before the service is stopped. Unknown items refuse by name."""
+    files,dirs=retirement_leftovers(root,legacy,planner)
+    before=(dict(data["owned"]),dict(data["directories"]))
+    for logical,digest in files.items():
+        if data["owned"].setdefault(logical,digest)!=digest:
+            raise retirement_refusal(logical)
+    for logical,meta in dirs.items():
+        if data["directories"].setdefault(logical,meta)!=meta:
+            raise retirement_refusal(logical)
+    if before!=(data["owned"],data["directories"]):
+        retirement_save(root,legacy,data)
+    return data
+
+
 def retirement_resume(root,legacy,planner,lifecycle,*,checkpoint=lambda _:None):
     """Resume only forward; never restore an old credential or restart Zello."""
     data=retirement_read(root,legacy,planner)
     if lifecycle.uid!=data["serviceUid"]:
         raise ValueError("retirement service identity changed")
+    retirement_adopt_leftovers(root,legacy,planner,data)
     retirement_validate_files(root,legacy,data)
     if data["phase"]=="stopping":
         lifecycle.stop()
@@ -708,8 +796,10 @@ def retirement_begin(root,legacy,planner,lifecycle,expected_digest,*,checkpoint=
             raise ValueError("unsafe shared integration file")
         after[p]=encode_prior((raw,stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid))
     data={"schema":1,"phase":"stopping","serviceUid":plan["serviceUid"],"bridgeNode":plan["bridgeNode"],
-          "before":before,"after":after,"owned":{**record["retirement"]["files"],RECORD:plan["recordSha256"]},
-          "directories":retirement_directory_metadata(root,legacy,lifecycle.uid),"generated":{}}
+          "before":before,"after":after,"owned":{**record["retirement"]["files"],RECORD:plan["recordSha256"],
+                                                   **plan["_leftovers"]["files"]},
+          "directories":{**retirement_directory_metadata(root,legacy,lifecycle.uid),
+                         **plan["_leftovers"]["directories"]},"generated":{}}
     retirement_validate_files(root,legacy,data)
     retirement_save(root,legacy,data)
     checkpoint("journal")
@@ -855,18 +945,72 @@ class HostLifecycle:
     LIB = Path("/usr/local/libexec/allscan-reimagined/zello-isolated")
 
     def __init__(self, uid, *, runner=subprocess.run, egress=None, migration=False,
-                 wall=None, sleep=None, snapshot=None, report=None):
+                 wall=None, sleep=None, snapshot=None, report=None, container=False):
         import time
         import runpy
         self.uid = uid
+        self.container = container  # False = read the provisioning profile
         self.runner = runner
         self.egress = egress if egress is not None else runpy.run_path(str(self.LIB/"asr-zello-egress.py"))
+        self.fence_ready = egress is not None  # injected (tests) = already scoped
         self.wall = wall or time.time
         self.sleep = sleep or time.sleep
         self.snapshot = snapshot or self.read_snapshot
         self.migration = migration
         self.started_at = None
         self.report = report or (lambda message: print(message, flush=True))
+
+    # Asterisk is a systemd service on native nodes and the allstarlink3-style
+    # container on Docker nodes (selected by the provisioning profile).
+    def asterisk_container(self):
+        if self.container is False:
+            import runpy
+            profile = runpy.run_path(str(HERE/"asr-provisioning-backend.py"))["load_profile"]()
+            self.container = profile.asterisk_container if profile is not None else None
+        return self.container
+
+    def fence(self):
+        """Egress table operations; on Docker the fence lives in the Asterisk container's namespace."""
+        if not self.fence_ready:
+            container = self.asterisk_container()
+            if container:
+                self.egress["use_container_namespace"](
+                    ["/usr/local/libexec/allscan-reimagined/asr-container-netns-exec.py",
+                     "--container",container,"--proc-root","/proc","--"])
+            self.fence_ready = True
+        return self.egress
+
+    def asterisk_active(self):
+        container = self.asterisk_container()
+        if container is None:
+            return self.property("asterisk.service","ActiveState") == "active"
+        out, rc = self.command("/usr/bin/docker","inspect","--format","{{.State.Running}}",
+                               container,check=False)
+        return rc == 0 and out == "true"
+
+    def asterisk_rx(self, command):
+        container = self.asterisk_container()
+        if container is None:
+            return self.command("/usr/sbin/asterisk","-rx",command,check=False)
+        return self.command("/usr/bin/docker","exec",container,"asterisk","-rx",command,check=False)
+
+    def asterisk_restart(self):
+        container = self.asterisk_container()
+        if container is None:
+            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
+        else:
+            self.command("/usr/bin/docker","restart",container,timeout=120)
+            self.wait_asterisk_ready()
+
+    def wait_asterisk_ready(self, attempts=90):
+        """docker restart returns once the container starts, before Asterisk
+        answers its console; wait (bounded) for a real local-node listing."""
+        for _ in range(attempts):
+            out, rc = self.asterisk_rx("rpt localnodes")
+            if not rc and re.search(r"(?m)^\s*Node\s*\n\s*-{4,}\s*$", out):
+                return
+            self.sleep(1)
+        raise RuntimeError("Asterisk did not answer after restart")
 
     def command(self, *args, check=True, timeout=30):
         result = self.runner(list(args), capture_output=True, text=True, timeout=timeout)
@@ -895,14 +1039,14 @@ class HostLifecycle:
                                  or self.property(self.LEGACY,"ActiveState") != "active"))
                 or (not self.migration and legacy_load != "not-found")):
             raise RuntimeError("legacy Zello service state is not eligible")
-        if self.property("asterisk.service","ActiveState") != "active":
+        if not self.asterisk_active():
             raise RuntimeError("Asterisk must be active before installation")
         if self.containers():
             raise RuntimeError("existing isolated Zello containers")
         names, _ = self.command("/usr/bin/docker","ps","-a","--format","{{.Names}}")
         if ("asr-zello-bridge" in names.splitlines()) != self.migration:
             raise RuntimeError("existing legacy Zello container")
-        if self.egress["installed"]():
+        if self.fence()["installed"]():
             raise RuntimeError("existing Zello firewall table; fresh install refused")
 
     def start(self, changed):
@@ -914,7 +1058,7 @@ class HostLifecycle:
                 raise RuntimeError("legacy Zello service did not stop cleanly")
         self.command("/usr/bin/systemctl","daemon-reload")
         if changed:
-            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
+            self.asterisk_restart()
         self.started_at = self.wall()
         self.command("/usr/bin/systemctl","start",self.SERVICE,timeout=90)
 
@@ -978,7 +1122,7 @@ class HostLifecycle:
             raise RuntimeError("fresh Zello channel authentication not verified")
         node = int(plan["bridgeNode"])
         for _ in range(20):
-            out,rc = self.command("/usr/sbin/asterisk","-rx",f"rpt stats {node}",check=False)
+            out,rc = self.asterisk_rx(f"rpt stats {node}")
             if not rc and f"NODE {node} STATISTICS" in out:
                 break
             self.sleep(.5)
@@ -1008,8 +1152,8 @@ class HostLifecycle:
             raise RuntimeError("retired Zello service is not safely stopped")
 
     def verify_retired_node(self,node):
-        out,rc=self.command("/usr/sbin/asterisk","-rx","rpt localnodes",check=False)
-        if (rc or self.property("asterisk.service","ActiveState")!="active"
+        out,rc=self.asterisk_rx("rpt localnodes")
+        if (rc or not self.asterisk_active()
                 or not re.search(r"(?m)^\s*Node\s*\n\s*-{4,}\s*$",out)):
             raise RuntimeError("retired Zello Asterisk verification unavailable")
         if re.search(rf"(?m)^\s*{node}\s*$",out):
@@ -1018,14 +1162,14 @@ class HostLifecycle:
     def restore_radio(self, changed):
         self.command("/usr/bin/systemctl","daemon-reload")
         if changed:
-            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
-            if self.property("asterisk.service","ActiveState") != "active":
+            self.asterisk_restart()
+            if not self.asterisk_active():
                 raise RuntimeError("Asterisk restoration not verified")
 
     def restore_firewall(self):
         if self.containers():
             raise RuntimeError("refusing firewall removal while containers remain")
-        self.egress["remove_owned"](self.uid)
+        self.fence()["remove_owned"](self.uid)
 
     def restore_legacy(self):
         if not self.migration:
@@ -1128,6 +1272,28 @@ def legacy_migration_input(planner,legacy):
     return settings,secrets
 
 
+def profile_container():
+    """Asterisk container name on a Docker node, else None (native)."""
+    import runpy
+    if not os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+        return None
+    profile=runpy.run_path(str(HERE/"asr-provisioning-backend.py"))["load_profile"]()
+    return profile.asterisk_container if profile is not None else None
+
+
+def profile_policy_dir():
+    """Docker node: host path of the web container's admin policy directory."""
+    import runpy
+    if not os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+        return None
+    backend=runpy.run_path(str(HERE/"asr-provisioning-backend.py"))
+    profile=backend["load_profile"]()
+    if profile is None:
+        return None
+    web=backend["docker_inspect"](profile.web_container)
+    return backend["mounted_source"](web,"/var/lib/allscan-reimagined")/"admin"
+
+
 def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
                  migration=False):
     """Fresh native host transaction; caller holds the setup lock."""
@@ -1138,6 +1304,8 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
     plan=preview(root,settings,planner,migration=migration)
     if plan["digest"]!=expected_digest:
         raise ValueError("isolated Zello preview is stale; preview again")
+    container=profile_container()
+    policy_dir=profile_policy_dir()
     web_gid=grp.getgrnam("www-data").gr_gid
     if web_gid<=0:
         raise ValueError("invalid web reader group")
@@ -1149,21 +1317,21 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
         raise ValueError("unsafe staged service unit")
     unit=unit_path.read_bytes()
     # Reject missing/unsafe credentials and existing state before provisioning.
-    render(root,plan,secrets,planner,legacy,uid=1,gid=1,unit=unit)
+    render(root,plan,secrets,planner,legacy,uid=1,gid=1,unit=unit,container=container,policy_dir=policy_dir)
     for logical in (set(directory_spec(1,1,web_gid)) |
                     (fixed_paths(planner)-{planner.CONFIG,planner.RPT,planner.MODULES})):
         if os.path.lexists(legacy.rooted(root,logical)) and not (
                 migration and logical in {BASE,RECORD}):
             raise ValueError("unexpected existing isolated installation path")
-    HostLifecycle(1,migration=migration).preflight()
+    HostLifecycle(1,migration=migration,container=container).preflight()
     uid,gid=provision_account()
     if web_gid==gid:
         raise ValueError("service and web groups must be distinct")
-    outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit)
+    outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit,container=container,policy_dir=policy_dir)
     evidence=retirement_evidence(root,plan,outputs,legacy,planner,uid,
                                  existing=migration)
     return transact(root,plan,outputs,directory_spec(uid,gid,web_gid),
-                    legacy,planner,HostLifecycle(uid,report=report,migration=migration),
+                    legacy,planner,HostLifecycle(uid,report=report,migration=migration,container=container),
                     retirement=evidence)
 
 
@@ -1173,7 +1341,7 @@ def retirement_host(planner,legacy,*,expected_digest=None,recover_pending=False)
     if os.geteuid()!=0:
         raise ValueError("retirement requires root")
     root=Path("/")
-    config_fd=os.open(Path(planner.CONFIG).parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    config_fd=os.open(legacy.rooted(root,planner.CONFIG).parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         fcntl.flock(config_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if os.path.lexists(legacy.rooted(root,PENDING)):

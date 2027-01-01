@@ -1,5 +1,5 @@
 'use strict';
-// Live talker updates switch (on the Updates page). Every value from the server is shown with textContent.
+// Live updates switch (on the Updates page). Every value from the server is shown with textContent.
 (() => {
   const $ = (id) => document.getElementById(id);
   let busy = false;
@@ -24,7 +24,7 @@
     if (!edited) $('fast-on').checked = data.on;
     const live = data.nodes.filter((node) => node.live).length;
     $('fast-status').textContent = message || (!data.on ? 'Off. The dashboard uses the normal status requests.'
-      : `On. ${live} of ${data.nodes.length} node${data.nodes.length === 1 ? '' : 's'} sending live talker updates right now.`);
+      : `On. ${live} of ${data.nodes.length} node${data.nodes.length === 1 ? '' : 's'} sending live updates right now.`);
   }
 
   async function refresh() {

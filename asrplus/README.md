@@ -30,7 +30,12 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   `controller/asrplus-update-manager`, the dashboard's Updates page and
   `asrplus update ...`): off by default, master only. Each node shows a status light
   (up to date / update available / updating / update failed / not known yet) built
-  from data the manager already holds, with no extra remote calls. The operator picks which
+  from data the manager already holds, with no extra remote calls. During a rollout the
+  overview also gives each node's `progress` (`step` of `steps`, `label`, `percent`,
+  `stopped`, and while it is updating `stepEpoch`/`checkedEpoch`) and the whole
+  rollout's `run.progress` (`percent`, `nodes`, `finished`, `skipped`, `failed`,
+  `currentNode`). Percent counts finished steps only: sending the update, ASR's own
+  updater steps, then the check afterwards. The operator picks which
   nodes take part and their order (master first by default, then the members; the operator can reorder); each member's
   signed `fleetUpdates` setting follows that list and the member enforces it.
   A check is one signed release lookup for the whole network (no package
@@ -45,6 +50,12 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   The member side is `common/asrplus_update_executor.py` (checks) and
   `common/asrplus_update_broker_client.py` (hands the pinned release to ASR's
   own updater, which verifies its signature again).
+  One node can also be updated by itself (`start` with `nodes`) or taken back one
+  ASR version (`rollback` with `node` and the `version` shown); each overview
+  node's `updateNow` and `rollback` say whether that is available and why not.
+  A rollback is a signed `asr-rollback-start`/`asr-rollback-observe` pinned to
+  both versions; the member checks it like an update and runs only ASR's own
+  rollback (`common/asrplus_rollback.py`). ASRPlus is never moved back.
 - Network bans (`common/asrplus_bans.py`, `setup/asrplus-bans`, the dashboard's
   Bans page): off by default, master only. ASR keeps the ban lists and always
   applies a ban on the node where it is made; ASRPlus never edits a list. While
@@ -65,6 +76,9 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   only). Each node keeps its own list aside (root-only file) the first time and
   puts it back when sharing is turned off. A node that never had sharing on is
   never touched. Edits made in ASR on a node stay until the master next saves.
+- ASR Assist for the whole network: a dashboard panel for plain typed or spoken
+  commands on any node, and one page that can set each node's own ASR Assist.
+  See "ASR Assist panel" below.
 - Schedule control (`common/asrplus_schedules.py`, `setup/asrplus-schedules`,
   `asrplus-schedules-apply.service`, the dashboard's Schedules page): optional,
   off by default, master only. While on, the master can pause and resume the
@@ -102,8 +116,8 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   channels when one changes, is removed, or changes owner or permissions. A file
   is approved as it is when added; "Accept current files" approves the present
   state. It never changes or restores a file.
-- Live talker updates (`common/asrplus_fast.py`, `setup/asrplus-fast`, the Updates
-  page's Live talker updates section): optional, off by default, master only,
+- Live updates (`common/asrplus_fast.py`, `setup/asrplus-fast`, the Updates
+  page's Live updates section): on by default, master only,
   read-only. While on, the puller keeps one extra SSH request open to each member
   (same pinned key, same forced command, `talkers-stream`). The member sends its
   talker list from its own watcher file the moment it changes, plus a one-second
@@ -112,10 +126,19 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   request, stamps arrival time itself, and writes `/var/lib/asrplus/fast-talkers/
   <node>.json`, which the dashboard collector already prefers when fresh. Only the
   talker list and, when the set of linked stations or the current talker changes
-  (at most twice a second), one full status that the master checks and stores like
+  (at most twice a second), and up to five times a second on a native member for five seconds
+  from the start of a connect or disconnect command, one full status that the master checks and stores like
   a status request, so the connected-stations table follows too. Commands and
-  settings keep using signed requests. Limits: one feed per member, a full status at
-  most once a second (built beside the feed, so a slow Asterisk never stalls it),
+  settings keep using signed requests. Commands do not wait for a status request: the
+  puller sends each one the moment it is queued, on its own thread per member. On a
+  Docker member the watcher follows ASR's talker file through one long `docker exec`
+  instead of a new one every two seconds. While the feed is open it also keeps one read-only
+  `docker exec` open per container (`ContainerReader`): they answer the few fixed file
+  reads and `rpt lstats` a status needs, wait without using the processor, and end with the
+  feed. After a connect or disconnect Asterisk is asked ten times a second for up to
+  about five seconds, and a status goes out when its answer changes and once a second.
+  A status request outside the feed starts all its container reads at once. Limits: one feed per member, a full status at
+  most twice a second (built beside the feed, so a slow Asterisk never stalls it),
   frames capped (256 KB talkers, 1 MB status), a stalled feed is dropped after 4 s and
   retried with a growing wait (2 s up to 60 s), and the member ends a feed after ten
   minutes or if its write is stuck. A member can refuse feeds by creating
@@ -227,6 +250,8 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   "Restart now" button (calls on that node drop for about a minute; the limit
   starts as soon as it is back), and once more when the limit is turned off
   (override and line removed, so the stock module in the image runs again).
+  Until that last recreate the staged files stay: a plain container restart keeps the
+  old mounts, and Asterisk could not start again if their files were gone.
   The service unit runs as a fixed system account `asrplus-capacity` (a dynamic user can
   come out owned by nobody on a runtime folder) with the container's asterisk group number as
   its own group, so its socket is born in that group (mode 0660, never chowned, never world-connectable); the
@@ -355,4 +380,59 @@ Network-wide ban sharing remains a separate, default-off setting. Existing
 explicitly authorized member configurations remain authorized.
 
 ## ASR Assist panel
-The dashboard has an "ASR Assist" panel under the Command Center (`web/assist.js`). It understands plain node commands, typed or spoken, such as "connect to 53430", "disconnect 2000 from ky2" or "local monitor 2000". "Node" is optional, spoken digits work, and node numbers are always shown as plain digits and read aloud digit by digit. It never talks to the network itself: every action goes through the dashboard's own `control()` path, so each hub's off-by-default switches, the signed control helper and the live-status checks still apply. Microphone and read-aloud settings (with a voice picker and speed) are in Preferences and shared with ASR in the same browser. It also understands bridge phrases, through the same signed `bridgeControl()` path as the buttons and only where the hub's bridge controls are on: "kick W1AW" (add "from DMR" if the station is on more than one bridge), "net mode YSF", "net connect to 12345" and "net disconnect"; add "on <hub name>" to pick a hub. Network bans use the Bans page's own request ("ban W1AW", "ban W1AW for 1 hour", "ban node 12345", "unban W1AW"; permanent unless a length is said), and schedules use the Schedules page's own request ("list schedules", "pause schedule NAME for 1 hour", "resume schedule NAME", "disable timer NAME", add "on <node name>" if the name is on more than one node). Both are administrator-only and still need each page's own off-by-default switch; the root helpers decide and check everything again. No confirm taps.
+The dashboard has an "ASR Assist" panel under the Command Center. It
+understands plain commands, typed or spoken, for every node of the network.
+
+- `web/assist-network.js`: pure functions. Works out which node a phrase means,
+  which node does the connecting, and the steps to take. Touches neither the
+  page nor the network.
+- `web/assist.js`: the panel. Runs those steps only through the dashboard's own
+  `control()`, `bridgeControl()`, Bans and Schedules paths, so each node's
+  off-by-default switches, the signed helpers and the live-status checks all
+  still apply. It never talks to the network itself. No confirm taps.
+- `web/assist.css` and the one mount point `#asr-assist-place` in `index.php`:
+  the panel moves by moving that one line.
+
+What it understands:
+
+- Links: "connect 54321 using NODE", "connect 12345 to 54321 using NODE" (NODE
+  holds both links), "connect NODE to 54321", "disconnect 54321 from NODE",
+  "monitor" and "local monitor". NODE is a node's name or number. With no node
+  said, the one picked in the Command Center is used; with none picked it asks.
+  A node outside the network is never used to connect.
+- More than one node: "connect all nodes to 54321", "disconnect 54321 from all
+  nodes", "connect all nodes together". Off by default (ASR Assist page). A node
+  that already reaches the target is left alone, so links do not loop. There is
+  no "disconnect everything".
+- Bridges, only where the node allows bridge controls: "kick W1AW" (add "from
+  DMR" when needed), "net mode YSF", "net connect to 12345", "net disconnect";
+  add "on NODE". Net Bridge connect and mode are refused for all nodes at once,
+  because the same digital talkgroup on several linked nodes makes a loop.
+- Bans and schedules, through those pages' own requests and switches: "ban W1AW
+  for 1 hour", "unban W1AW", "list schedules", "pause schedule NAME for 1 hour",
+  "disable timer NAME".
+- Questions, answered from the live page: "who is connected", "who is talking",
+  "where is W1AW", "network status", "help".
+
+"Queued" is not success: the panel says a node is connected only after the node
+confirmed it. Spoken digits work and node numbers are read digit by digit.
+Microphone and read-aloud are in Preferences, per browser, shared with ASR.
+
+### ASR Assist settings
+Rules > ASR Assist (`web/assist/`, `setup/asrplus-assist`,
+`common/asrplus_assist.py`, `common/asrplus_assist_format.py`), master only:
+
+- On the ASRPlus dashboard: show the panel, and which kinds of command it may
+  run. On by default except commands for more than one node. Saved in
+  `/var/lib/asrplus/assist/panel.json`; a damaged file turns everything off.
+- On the nodes: off by default. Sends one set of settings for each node's own
+  ASR Assist (on/off, where answers come from, model, what the model may see) to
+  the ticked nodes as the signed `assistSettings` policy setting. Each node
+  checks it again, keeps its own settings aside in a root-only file, and gets
+  them back when it is unticked or the feature is turned off.
+- The cloud API key is never read, sent or changed; it is entered in ASR on each
+  node. A member with an older ASRPlus is never sent the setting and shows
+  "Needs a newer ASRPlus".
+
+`sudo asrplus-assist show` prints the state and `sudo asrplus-assist off` gives
+every node its own settings back.

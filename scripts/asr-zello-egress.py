@@ -16,6 +16,21 @@ TABLE = "asr_zello_egress"
 MARKER = "allscan-reimagined:zello-isolated-v1"
 HOST = "zello.io"
 NFT = "/usr/sbin/nft"
+# On a Docker node the trusted peer shares the Asterisk container's network
+# namespace, so the fence must be installed inside that namespace, through the
+# same validated netns-exec route the other Docker bridges use. Empty = host.
+PREFIX = []
+
+
+def use_container_namespace(prefix):
+    """Install and inspect the fence inside a container namespace (Docker)."""
+    global PREFIX
+    if prefix:
+        if (not isinstance(prefix, list) or len(prefix) < 4
+                or prefix[0] != "/usr/local/libexec/allscan-reimagined/asr-container-netns-exec.py"
+                or prefix[-1] != "--" or any(not isinstance(i, str) for i in prefix)):
+            raise ValueError("invalid container namespace prefix")
+    PREFIX = list(prefix or [])
 
 
 def addresses(values):
@@ -59,7 +74,7 @@ def rules(uid, rx, tx, ips, *, replace=False, closed=False):
 
 
 def nft(*args, input_text=None):
-    result = subprocess.run([NFT, *args], input=input_text, text=True,
+    result = subprocess.run([*PREFIX, NFT, *args], input=input_text, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=15, check=True)
     return result.stdout

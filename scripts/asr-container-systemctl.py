@@ -12,6 +12,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SERVICE = re.compile(r"(?:allscan-reimagined-m17-bridge@[a-z][a-z0-9_-]{1,31}|asr-dmr-(?:vocoder|mmdvm|analog|admin)-[a-z][a-z0-9_-]{1,31}|(?:p25gateway|nxdngateway|ysfgateway|dstargateway|mmdvm-bridge|analog-bridge|md380-emu|asr-mqtt|asr-ambe)-[a-z][a-z0-9_-]{1,31})\.service")
 
+# Read-only status of the isolated Zello unit (#891); never valid for start/stop.
+SERVICE_READ = re.compile(SERVICE.pattern + r"|allscan-reimagined-zello-isolated\.service")
+
 
 def backend():
     spec = importlib.util.spec_from_file_location("asr_backend_systemctl", HERE / "asr-provisioning-backend.py")
@@ -53,7 +56,7 @@ def batch_show_command(args: list[str]) -> list[str] | None:
         return None
     units = args[1:]
     if not (2 <= len(units) <= 8 and len(set(units)) == len(units)
-            and all(SERVICE.fullmatch(unit) for unit in units)):
+            and all(SERVICE_READ.fullmatch(unit) for unit in units)):
         raise ValueError("invalid service status batch")
     return ["/usr/bin/systemctl", "show", "--no-pager",
             "-p", "Id", "-p", "ActiveState", "-p", "NRestarts",
@@ -79,7 +82,7 @@ def main() -> int:
         "-p", "ActiveState", "-p", "NRestarts",
         "-p", "ActiveEnterTimestampMonotonic",
     ]
-    if (len(args) == 9 and args[0] == "show" and SERVICE.fullmatch(args[1])
+    if (len(args) == 9 and args[0] == "show" and SERVICE_READ.fullmatch(args[1])
             and args[2] == "--no-pager" and args[3:] == show_properties):
         return subprocess.run(["/usr/bin/systemctl", *args]).returncode
     # The bridge installers confirm that a failed new unit stopped.

@@ -126,6 +126,25 @@ export type NetBridgeModeOption = { value: string; label: string; setUp: boolean
 
 // Full names for the Net Bridge Mode box. All DMR networks sit side by side first
 // (set up or not), then the other modes.
+/** Position of the Standard card for a mode key on the dashboard, or -1 when there is none. */
+function standardCardPosition(bridges: RuntimeBridgeConfig[], key: string): number {
+  return bridges.findIndex((bridge) => {
+    if ((bridge.cardType ?? 'standard') !== 'standard') return false
+    if (key.startsWith('dmr-')) return bridge.mode === 'dmr' && String(bridge.dmrNetwork || 'tgif').toLowerCase() === key.slice(4)
+    return bridge.mode === key
+  })
+}
+
+/** "ADN" when the custom network's server is ADN's (the API names it); otherwise the built-in name. */
+function dmrNetworkName(bridges: RuntimeBridgeConfig[], network: { key: string; name: string }): string {
+  if (network.key !== 'custom') return network.name
+  const adn = bridges.some((bridge) => String(bridge.dmrNetwork || '').toLowerCase() === 'custom' && bridge.dmrNetworkLabel === 'ADN')
+  return adn ? 'ADN' : network.name
+}
+
+// Full names for the Net Bridge Mode box, in the order the Standard cards sit on the
+// dashboard (so dragging cards reorders this list too). Modes with no Standard card
+// follow in the built-in order: the DMR networks first, then YSF, P25, NXDN, M17.
 export function netBridgeModeOptions(bridges: RuntimeBridgeConfig[]): NetBridgeModeOption[] {
   const available = provisionedNetBridgeModes(bridges)
   const setUpNetworks = new Set(bridges
@@ -134,16 +153,21 @@ export function netBridgeModeOptions(bridges: RuntimeBridgeConfig[]): NetBridgeM
   const options: NetBridgeModeOption[] = []
   if (available.size > 0) {
     for (const network of DMR_NET_BRIDGE_NETWORKS) {
-      options.push({ value: `dmr-${network.key}`, label: `DMR – ${network.name}`, setUp: setUpNetworks.has(network.key) })
+      options.push({ value: `dmr-${network.key}`, label: `DMR – ${dmrNetworkName(bridges, network)}`, setUp: setUpNetworks.has(network.key) })
     }
   }
   for (const mode of NET_BRIDGE_MODES) {
     if (mode !== 'dmr' && available.has(mode)) options.push({ value: mode, label: NET_BRIDGE_MODE_NAMES[mode], setUp: true })
   }
-  return options
+  const builtIn = new Map(options.map((option, index) => [option.value, index]))
+  const rank = (option: NetBridgeModeOption) => {
+    const position = standardCardPosition(bridges, option.value)
+    return position < 0 ? Number.MAX_SAFE_INTEGER : position
+  }
+  return [...options].sort((left, right) => rank(left) - rank(right) || (builtIn.get(left.value) ?? 0) - (builtIn.get(right.value) ?? 0))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1.1'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -1991,7 +2015,9 @@ function formatBridgeDetailRows(value: unknown, fallback: string, mode: BridgeCl
 const BRIDGE_LAST_TALKER_MAX_AGE = 60 * 60
 // Match the collector and API retention contract exactly.
 const BRIDGE_RECENT_ACTIVITY_MAX_AGE = 24 * 60 * 60
-const ZELLO_RECENT_TALKERS_MAX_AGE = BRIDGE_RECENT_ACTIVITY_MAX_AGE
+// Same hour as Last Talker, and the same limit as the API. Older talkers are
+// still in Recent Activity.
+const ZELLO_RECENT_TALKERS_MAX_AGE = BRIDGE_LAST_TALKER_MAX_AGE
 
 function zelloRecentTalkerEpoch(item: Record<string, unknown>) {
   return Number(

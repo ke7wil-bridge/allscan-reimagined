@@ -35,9 +35,10 @@
 
 (function (root) {
   'use strict'
-  var definitions = [['basics','Basics'],['controls','Controls & Permissions'],['clients','Client Data'],['diagnostics','Status'],['advanced','Advanced']]
+  var definitions = [['basics','Basics'],['edit','Edit DMR'],['controls','Controls & Permissions'],['clients','Client Data'],['diagnostics','Status'],['advanced','Advanced']]
   function sectionTab(section) {
     if (section.matches('.asr-card-basics-section,.asr-backend-choice-section')) return 'basics'
+    if (section.matches('.asr-standard-dmr-edit')) return 'edit'
     if (section.matches('.asr-destination-permission-section,.asr-standard-bridge-settings')) return 'controls'
     if (section.matches('.asr-standard-dmr-tgif,.asr-connected-client-settings')) return 'clients'
     if (section.matches('.asr-backend-readiness-section')) return 'diagnostics'
@@ -323,6 +324,19 @@
     var query = params.toString()
     window.history.replaceState(null, '', window.location.pathname + (query ? '?' + query : '') + window.location.hash)
   }
+  // While a card is being edited its body sits in the dialog, which is outside the form, so a browser would submit that card's
+  // fields last and the save would move the card to the bottom. Put the body back in its row for the submit (the edit stays
+  // open and unchanged), and return it to the dialog straight after if the submit was blocked.
+  var settingsForm = document.getElementById('asrReimaginedSettingsForm')
+  if (settingsForm) settingsForm.addEventListener('submit', function () {
+    if (!activeBridge || !bridgeOrigin || !bridgeOrigin.parentNode || !bridgeHost) return
+    var editedBody = bridgeHost.querySelector('.asr-bridge-panel-body')
+    if (!editedBody) return
+    bridgeOrigin.parentNode.insertBefore(editedBody, bridgeOrigin)
+    setTimeout(function () {
+      if (activeBridge && bridgeOrigin && bridgeOrigin.parentNode && editedBody.parentNode !== bridgeHost) bridgeHost.appendChild(editedBody)
+    }, 0)
+  }, true)
   function closeBridgeEditor(cancel){if(!activeBridge)return;stopMeters();var row=activeBridge;var body=bridgeHost.querySelector('.asr-bridge-panel-body');if(cancel&&body)restoreState(body,bridgeSnapshot);if(body&&bridgeOrigin.parentNode)bridgeOrigin.parentNode.insertBefore(body,bridgeOrigin);if(bridgeOrigin.parentNode)bridgeOrigin.remove();row.classList.add('is-collapsed');var icon=row.querySelector('.asr-bridge-toggle .asr-settings-toggle-icon');if(icon)icon.textContent='>';bridgeEditor.hidden=true;activeBridge=null;bridgeOrigin=null;document.body.classList.remove('asr-modal-open')}
 
   function openModal(modal){if(!modal)return;modal.hidden=false;document.body.classList.add('asr-modal-open');var close=modal.querySelector('.asr-modal-close');if(close)close.focus()}

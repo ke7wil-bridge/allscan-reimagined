@@ -18,6 +18,9 @@ def main() -> None:
     restart = apache_block.index("systemctl restart apache2")
     assert preserve < configtest, "Custom listeners must be persisted before Apache validation"
     assert configtest < restart, "Apache must pass configtest before restart"
+    assert configtest < apache_block.index("apache2ctl -k restart") < restart, (
+        "Restart Apache in place first so the port stays open during updates"
+    )
     assert "systemctl reload apache2" not in apache_block, (
         "A graceful reload can preserve stale long-lived PHP/SSE workers"
     )

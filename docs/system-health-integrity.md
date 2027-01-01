@@ -52,6 +52,11 @@ node's enabled Apache HTTPS sites by itself. It still connects only to
 root-owned certificate Apache is configured to serve. Most self-signed and
 named HTTPS nodes need no setting.
 
+When no hostname is configured, the check also reads each enabled Apache HTTPS site's
+certificate: first its Subject Alternative Name, then, for older certificates with none
+(such as Debian's default self-signed one), its Common Name. It connects only to
+127.0.0.1 and still verifies the exact root-owned certificate Apache serves (#933).
+
 To override that, for HTTPS virtual hosts whose certificate identifies a DNS hostname rather
 than 127.0.0.1, an administrator may set the actual certificate hostname via
 a systemd drop-in for `allscan-reimagined-post-reboot-health.service`:
@@ -154,7 +159,8 @@ untouched, and incompatible reports are removed before timers resume.
 Settings saves and browser rollback only accept requests that come from the
 node's own address. When Tailscale Serve publishes the dashboard over HTTPS
 and forwards to Apache on `http://127.0.0.1:80`, ASR adds that node's own
-Serve name to `/etc/allscan-reimagined-trusted-loopback-tls-hosts` during
-install and update. Other names already in the file are kept. For a different
-local HTTPS proxy, an administrator adds the exact public hostname to that
-root-owned file, one per line.
+Serve name (with the port, when it is not 443) to
+`/etc/allscan-reimagined-trusted-loopback-tls-hosts` during install and update.
+Other names already in the file are kept. For a different local HTTPS proxy, an
+administrator adds the exact public hostname to that root-owned file, one per
+line. For a proxy on another computer, see the Admin guide.

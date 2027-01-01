@@ -46,6 +46,7 @@ class FakeDocker:
         self.now = 1_798_200_000.0        # the node's clock (seconds); the container started before it
         self.started = self.iso(self.now - 1000)
         self.running = True
+        self.daemon = True                # False: Docker itself does not answer
         self.mounts: list[dict] = []
         self.labels = {"com.docker.compose.project": "asl3-docker",
                        "com.docker.compose.project.working_dir": "/srv/asl3",
@@ -69,7 +70,9 @@ class FakeDocker:
     def __call__(self, command: list[str], **_kwargs) -> subprocess.CompletedProcess:
         self.calls.append(command)
         out, code, err = "", 0, ""
-        if command[:2] == ["/usr/bin/docker", "inspect"]:
+        if command[0] == "/usr/bin/docker" and not self.daemon:
+            code, err = 1, "Cannot connect to the Docker daemon"
+        elif command[:2] == ["/usr/bin/docker", "inspect"]:
             out = json.dumps([{"State": {"Running": self.running, "StartedAt": self.started},
                                "Config": {"Labels": self.labels}, "Mounts": self.mounts}])
         elif command[:3] == ["/usr/bin/docker", "compose", "version"]:
@@ -206,6 +209,40 @@ class DockerCapacity(unittest.TestCase):
         self.assertFalse((self.root / docker.STAGED_MODULE).exists())
         self.assertFalse((self.root / docker.DROPIN).exists())
         self.assertFalse(self.node.user_exists)
+
+    def test_mounted_files_stay_until_the_container_is_recreated(self):
+        """A plain restart, a stopped container or Docker not answering keeps the old mounts:
+        deleting their files would stop Asterisk from ever starting again."""
+        capacity.apply(self.env, ON)
+        capacity.restart(self.env)
+        self.node.now += 60
+        capacity.apply(self.env, OFF)
+        self.node.now += 60
+        self.node.started = self.node.iso(self.node.now)     # docker restart: same container, same mounts
+        for running, daemon in ((True, True), (False, True), (False, False)):
+            self.node.running, self.node.daemon = running, daemon
+            view = capacity.apply(self.env, OFF)
+            self.assertEqual((view["phase"], view["restartNeeded"]), ("removing", True))
+            self.assertTrue((self.root / docker.STAGED_MODULE).exists())
+        self.node.running = self.node.daemon = True
+        self.assertTrue(capacity.restart(self.env)["ok"])    # recreated without our mounts
+        self.assertEqual(capacity.apply(self.env, OFF)["phase"], "off")
+        self.assertFalse((self.root / docker.STAGE).exists())
+
+    def test_lost_state_never_removes_files_the_container_still_uses(self):
+        capacity.apply(self.env, ON)
+        capacity.restart(self.env)
+        self.env.path(capacity.STATE).unlink()
+        capacity.apply(self.env, OFF)
+        self.assertTrue((self.root / docker.STAGED_MODULE).exists())
+
+    def test_the_empty_folder_docker_leaves_is_cleaned_up(self):
+        """Docker makes a folder with the module's name when the file was missing at a start."""
+        for want, phase in ((OFF, "off"), (ON, "installed")):
+            (self.root / docker.STAGED_MODULE).mkdir(parents=True)
+            self.assertEqual(capacity.apply(self.env, want)["phase"], phase)
+            self.assertFalse((self.root / docker.STAGED_MODULE).is_dir())
+        self.assertEqual((self.root / docker.STAGED_MODULE).read_bytes(), PATCHED)
 
     def test_somebody_elses_module_mount_is_left_alone(self):
         self.node.mounts = [{"Destination": docker.MODULE_IN_CONTAINER, "Source": "/opt/their/app_rpt.so"}]

@@ -106,7 +106,11 @@ Good to know:
 
 ## 5. Digital bridges
 
-A bridge links your AllStar node to a digital mode: DMR, YSF, P25, NXDN, M17, D-Star, Zello, QSO One Beacon and EchoLink-style paths. D-Star needs a USB AMBE stick (such as a DVstick-30 or ThumbDV) plugged into the node; pick **D-Star (USB AMBE stick)** in **+ Add Bridge**. You do not need any bridge to use ASR.
+A bridge links your AllStar node to a digital mode: DMR, YSF, P25, NXDN, M17, D-Star, Zello, QSO One Beacon and EchoLink-style paths. D-Star needs a USB AMBE stick (such as a DVstick-30 or ThumbDV) plugged into the node; pick **D-Star (USB AMBE stick)** in **+ Add Bridge**. Zello needs your own Zello developer credentials (see below). On a Docker node the **Zello** choice in **+ Add Bridge** stays greyed out until the host has been updated once by an administrator (issue #891); after that it works like any other node. You do not need any bridge to use ASR.
+
+**Zello fields.** *Username*, *Password* and *Channel* belong to a dedicated Zello account for the bridge (never one that is also signed in elsewhere). *Developer Issuer* and *Developer Private Key* come from your developer account on Zello's developer site (developers.zello.com): open your developer credentials, copy the issuer value, and paste the private key as PEM text (it starts with `-----BEGIN PRIVATE KEY-----`). Leave *WebSocket Endpoint* as `wss://zello.io/ws`. ASR keeps the password and key in a private file the web page cannot read and never shows them again. On Docker nodes the Zello bridge runs beside your Asterisk container with no other network access except Zello itself; it comes back by itself after a reboot or when the Asterisk container is recreated. **Remove Zello** in Settings undoes the install.
+
+To add a network to the Net Bridge, choose **DMR**, pick the network (not TGIF; TGIF is on the main Net Bridge), then set **Bridge Type** to **Net Bridge (shared, node 1999)**. The card is named "<network> Net Bridge" and the ESSID box shows 31 to 36. A network added this way never becomes the selected Net mode by itself and does not restart AllStar; pick it on the Net Bridge card when you want it. If the plan says the DMR ID and ESSID are already used on that network's server, type a different ESSID.
 
 ![Digital Bridge Status cards](images/admin-guide/bridge-cards.png)
 
@@ -121,21 +125,52 @@ Each card shows:
 
 - A **Standard Bridge** stays on one fixed destination, such as one talkgroup or reflector.
 - A **Net Bridge** lets operators pick among the modes you installed. Only one mode is active at a time, and it remembers the last destination for each. Do not point a Net Bridge at the same destination that a fixed bridge on your node already carries. That creates an audio loop.
-- The Net Bridge Mode box lists full mode names, such as DMR, YSF, P25, NXDN and M17. The DMR mode can use any DMR network you have set up, each with its own server and password. Switching modes takes a short while, and the card shows when the new mode is connected. A Standard YSF bridge's reflector is never joined by the Net Bridge. On Docker nodes the same controls work, and managed DMR bridges can be installed, edited and removed from the Admin page. The M17 bridge links itself again after the node reboots.
+- The Net Bridge Mode box lists full mode names, such as DMR, YSF, P25, NXDN and M17. The Net Bridge card has two Remove buttons (top right and below its header); both remove the whole Net Bridge after you confirm and Save. The list follows the order of your bridge cards on the dashboard (drag a card and the list follows); modes without a card of their own come after. A custom DMR network that points at an ADN server is named ADN. The DMR mode can use any DMR network you have set up, each with its own server and password. Switching modes takes a short while, and the card shows when the new mode is connected. A Standard YSF bridge's reflector is never joined by the Net Bridge. On Docker nodes the same controls work, and managed DMR bridges can be installed, edited and removed from the Admin page. The M17 bridge links itself again after the node reboots. Removing a DMR network other than TGIF needs no TGIF account check; ASR only requires it to be disconnected first.
 
 ### Adding a bridge
 
 1. Open **Menu → Admin → Settings**, then **Bridges**, then **+ Add Bridge**.
 2. Choose Standard Bridge or Net Bridge, then fill in the fields shown. Each field has a short explanation.
 3. Choose **Check Setup**. This only checks and shows a plan. It installs nothing.
-4. Choose **Install Bridge** and keep the page open until it finishes. ASR makes a backup first and undoes the change if it fails.
+4. Choose **Install Bridge** and keep the page open until it finishes. ASR makes a backup first and undoes the change if it fails. The status under the button is amber with a spinner while it runs, green when it succeeds, and red if it fails. After a successful install, Settings reloads at the new bridge card with a confirmation.
 5. Reload the dashboard, check the card, then make a short two-way audio test.
+
+### Add another DMR network to the Net Bridge
+
+Shortcut: **+ Add Another DMR Network** on the same page opens this form already set to DMR and Net Bridge, with the first network that has no Net Bridge yet. Or do it by hand:
+
+1. Open **Settings**, then **Bridges**, then **+ Add Bridge**.
+2. Set **Bridge** to **DMR**.
+3. Set **DMR Network** to the network you want: FreeDMR, DMR+ / IPSC2, System X, AmComm, VKDMR or ADN / Custom.
+4. Set **Bridge Type** to **Net Bridge**. It is greyed out while TGIF is the chosen network, because the TGIF Net Bridge already exists. Pick another network first.
+5. Pick your **Server** from the list, or choose **Other / enter my own** to type an address.
+6. Leave **ESSID** as suggested. The Net Bridge numbers are FreeDMR 31, DMR+ 32, System X 33, AmComm 34, VKDMR 35 and ADN / Custom 36 (TGIF is 01).
+7. Choose **Check Setup**, review the plan, then choose **Install Bridge**.
+8. To switch the Net Bridge to the new network, pick it in the **Mode** box on the dashboard. Only one Net Bridge mode runs at a time, and the 12 standard bridges stay up.
 
 ### DMR networks
 
 Each DMR bridge can use its own network. The choices include TGIF, System X, AmComm, VKDMR, FreeDMR, DMR+ and a custom network. Each bridge keeps its own server address, password and options. Bridges set up on earlier versions that used TGIF are moved over automatically, and a backup is kept.
 
 After updating, check that each DMR bridge shows the right network and connects.
+
+What the form fills in: pick the network, then pick your server from the **Server** list. Each list is the network's own published list (choose **Other / enter my own** to type an address). The server's address, its port (62031, or 55555 for DMR+ and VKDMR) and the network's public password fill in for you, and you can change any of them. A password you typed yourself is never replaced. The form also fills in your DMR ID, your callsign as the network username and Timeslot 2. For DMR+ and VKDMR it fills in the network options `StartRef=4000;RelinkTime=15;UserLink=1;` (also when you add the network to a Net Bridge, and the backend fills them in if they arrive blank), which drop your link to a talkgroup after 15 minutes of silence and return to the default (4000 means unlinked); leave them unless your network's admin says otherwise. You still enter the talkgroup. VKDMR lists its hotspot server (hot.vkdmr.com, port 55555) and fills it in by itself, even if Server / Host is left blank; Custom DMR has no list, so type the address and password your network gave you. TGIF has no shared password: use your own hotspot security key. The **Hotspot ESSID** box is optional. Left blank, a seven-digit DMR ID gets a fixed ESSID for each network, whether or not it is free (TGIF 1, FreeDMR 11, DMR+ 12, System X 13, AmComm 14, VKDMR 15, custom 16). A Net Bridge starts 20 higher (31 to 36) so it never matches a Standard bridge of the same network. Each login to a network needs its own number. Six-digit repeater IDs use no ESSID.
+
+**Keep my talkgroup connected** (FreeDMR and System X only, because those networks document it): tick it to stay joined to the talkgroup you entered even when nobody is talking. The form writes `TS2=<talkgroup>;` into Network Options for you (`TS1=` if you chose timeslot 1). Text you typed in Network Options is never changed. It works the same when you edit an installed card whose Network Options box is empty. AmComm and ADN do not show it because we have not confirmed how they take it.
+
+Where the server lists come from (checked 2026-12-27): FreeDMR, System X (FreeSTAR) and AmComm lists follow each network's own published pages, and ADN's 43 servers match its own site. AmComm's password and the ADN hosts come from the Pi-Star `DMR_Hosts.txt` host file. **The DMR+ list comes from Pi-Star's host file, not from DMR+ itself**, and Pi-Star is a third party. Server lists go out of date, so **Other / enter my own** is always there. TGIF has no published list. VKDMR's hotspot server comes from its own hotspot guide (which points to hot.vkdmr.com) plus the Pi-Star host file for the port and public password. No BrandMeister server is in any list. Each entry names its country or region; a few DMR+ entries do not state one ("Region not stated").
+
+Where to find them:
+
+- TGIF: <https://tgif.network/help.php> (security key), <https://tgif.network/help_centre.php>
+- FreeDMR: <https://www.freedmr.uk/index.php/freedmr-hosts/> (every server, port and password)
+- System X (FreeSTAR): <https://freestar.network/systemx-dmr/>
+- AmComm: <https://wiki.amcomm.network/en/eget-connected>
+- VKDMR: <http://hot.vkdmr.com/>; options usually `StartRef=4000;RelinkTime=15;UserLink=1;`
+- ADN Systems (choose Custom DMR): <https://adn.systems/?p=268> (Pi-Star), <https://adn.systems/?p=311> (WPSD)
+- DMR+: pick a master from the list (taken from the Pi-Star host file); options: <https://freestar.network/?p=6274>
+
+To change a bridge number, edit it on the card and save. Links drop for about a minute and return by themselves.
 
 For TGIF, use the **hotspot security key** from your TGIF account. It is not your TGIF website password. The Net Bridge also needs a TGIF Static TG token for its own hotspot number. The setup form explains where to find each one.
 
@@ -155,6 +190,7 @@ Open **Menu → Admin → Settings**. The categories are:
 - **Settings Home.** An overview.
 - **Appearance & Display.** Header title and logo, which stations are shown, and **Low-Power Node Mode** for small computers.
 - **Bridges.** Add, edit and remove bridges. Includes **Bridge Diagnostics**.
+- **Scheduling.** Timed connections and system timers. See [Scheduling](#scheduling).
 - **Lookup & Map.** Optional QRZ details that make the station map more exact.
 - **Access & Administration.** Who must sign in, plus **Users** and **Advanced Configuration**.
 - **System & Recovery.** Software update, encrypted backup, and rolling back.
@@ -162,6 +198,17 @@ Open **Menu → Admin → Settings**. The categories are:
 Each section has its own **Save** button, and it says what it saves. Updating and rolling back are never started by a Save.
 
 Themes are a per-browser choice (Menu → Theme), not a node setting.
+
+**ASR Assist** (optional, off by default) is under **My Account**. It answers questions about your node using Quick answers or a cloud model. See the [ASR Assist guide](asr-assist-guide.md).
+
+### Scheduling
+
+Open **Menu → Admin → Settings → Scheduling**. Here you can connect, monitor or disconnect a node at a set time, daily or on chosen weekdays. Times use the node's own time zone. Schedules run only while the scheduler is enabled; **Disable Scheduler** keeps them but stops them running.
+
+- **Preview next runs (24 hours)** lists what is due in the next 24 hours, with the time and a countdown. If nothing is due, it says why. It sends nothing to your node.
+- **Test now**, on a saved schedule, runs it once right away after you confirm. This is a real command, not a rehearsal. It is not offered for schedules that disconnect everything or disconnect first.
+
+Recent runs and errors are listed on the same page. **System Timers** is for the computer's own timed jobs.
 
 ## 7. Signing in, and passkeys
 
@@ -268,7 +315,7 @@ You can also **Validate Encrypted Backup** to check that a file and passphrase w
 
 Open **Settings → System & Recovery → Roll Back ASR Version**.
 
-1. Pick a previous version. Up to the five newest valid ones are offered.
+1. Pick a previous version. Up to the five newest valid ones are offered. On Docker nodes the one previous version saved by the last browser update is offered; if none can be used, the page says why.
 2. Choose **Roll Back to Selected Version**.
 3. Check the current and target versions, then confirm.
 4. Keep the page open until it says it completed.
@@ -341,7 +388,9 @@ Most HTTPS-only nodes need nothing. If the health check cannot verify your certi
 
 ### HTTPS through a local proxy
 
-Tailscale Serve is trusted automatically at install and update. For another local HTTPS proxy, add its exact public host name, one per line, to `/etc/allscan-reimagined-trusted-loopback-tls-hosts`.
+Tailscale Serve on the node itself is trusted automatically at install and update, on port 443 or any other port. If you add or change a Serve port later, run the update again or add the name by hand. For another local HTTPS proxy, add its exact public host name, one per line, to `/etc/allscan-reimagined-trusted-loopback-tls-hosts`. Include the port when the address has one other than 443, for example `node.example.ts.net:8443`.
+
+If the HTTPS proxy runs on another computer (for example, a virtual machine reached through Serve on its host), also add the one address the proxy connects from to `/etc/allscan-reimagined-trusted-proxies`. Never list a range. Both files must be owned by root and not writable by others.
 
 ### Web log space
 
@@ -350,6 +399,13 @@ If the **Web log storage** check warns, move old web server logs to permanent st
 ### Docker installs
 
 Docker installs follow `docs/container-browser-updates.md`. The Docker control socket is never given to the web container. System Health cannot report host health there. EchoLink Setup works through the ASR host service.
+
+**HTTPS through Tailscale Serve (or another proxy) on a Docker install.** Saving Settings, adding a bridge and backup restore check that the page's address matches the one the browser used. In Docker the proxy reaches the container through the Docker gateway, so ASR trusts two root-owned lists inside the container, written at every container start:
+
+- `/etc/allscan-reimagined-trusted-proxies`: the container's own default gateway, the only proxy address ASR trusts. Never a range.
+- `/etc/allscan-reimagined-trusted-loopback-tls-hosts`: the exact public host names. Set `ASR_TRUSTED_TLS_HOSTS=node.example.ts.net` in `.env` (comma separated for several), or put them, one per line, in the root-owned file `/etc/allscan-reimagined/trusted-tls-hosts` (kept across updates), or let the host service write `/run/allscan-reimagined-host/trusted-tls-hosts`. Names you add to the file by hand are kept.
+
+Nothing is trusted from request headers alone. If saving over HTTPS says "Bridge setup request was not authorized", check that the name in your browser's address bar is listed, then restart the container.
 
 ### Other references
 

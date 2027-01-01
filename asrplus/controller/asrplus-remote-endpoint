@@ -45,7 +45,8 @@ from asrplus_command_integrity import (
 )
 
 
-UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
+ROLLBACK_ACTIONS = frozenset({"asr-rollback-start", "asr-rollback-observe"})
+UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"}) | ROLLBACK_ACTIONS
 # Optional capacity limit: restart Asterisk only when a capacity change waits (signed only).
 CAPACITY_ACTIONS = frozenset({"capacity-restart"})
 CRON_ACTIONS = frozenset({"schedule-set"})
@@ -299,6 +300,9 @@ def update_facts(payload: dict) -> dict:
              "asrplus_managed": payload.get("asrplus_managed")
              if payload.get("asrplus_managed") in {"package", "adopted"} else "unknown"}
     facts["app_rpt"] = payload.get("app_rpt") if payload.get("app_rpt") in {"running", "down"} else "unknown"
+    back = payload.get("asr_rollback")
+    if isinstance(back, str) and (back == "" or asrplus_update_status.VERSION.fullmatch(back)):
+        facts["asr_rollback"] = back
     record = payload.get("asrplus_self_update")
     if isinstance(record, dict) and record.get("result") in {"updated", "current", "restored", "failed"}:
         facts["asrplus_self_update"] = {"result": record["result"]} | {
@@ -322,6 +326,14 @@ def update_facts(payload: dict) -> dict:
     cron = clean_facts(payload.get("scheduleControl")) if clean_facts else None
     if cron is not None:
         facts["scheduleControl"] = cron
+    # ASR Assist: whether the node takes the network's settings, and what it uses now.
+    try:
+        from asrplus_assist_format import clean_facts as clean_assist
+    except ImportError:
+        clean_assist = None
+    assist = clean_assist(payload.get("assist")) if clean_assist else None
+    if assist is not None:
+        facts["assist"] = assist
     return facts
 
 
@@ -429,7 +441,7 @@ def update_execution_enabled(path: Path = UPDATE_EXECUTION_MARKER, expected_uid:
 
 def validate_queued_command(hub: str, command: dict, integrity: dict, *,
                             now: int, allow_expired: bool = False) -> str:
-    if command.get("action") in {"asr-update-start","asr-update-observe"} and not update_execution_enabled():
+    if command.get("action") in UPDATE_ACTIONS and not update_execution_enabled():
         raise IntegrityError("ASR update execution is not enabled")
     definition = member(hub)
     if command.get("action") in CAPACITY_ACTIONS and not is_signed_command(command):
@@ -580,9 +592,10 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
         lifecycle_ack = site("lifecycle_ack")
         lifecycle = lifecycle_ack(command, result, hub) if lifecycle_ack else None
         update_acknowledgment = None
-        if command.get("action") in {"asr-update-start", "asr-update-observe"}:
+        if command.get("action") in UPDATE_ACTIONS:
+            pinned = "fromVersion" if command["action"] in ROLLBACK_ACTIONS else "targetSha256"
             required = {
-                "batchId", "targetVersion", "targetSha256", "updateState", "jobId",
+                "batchId", "targetVersion", pinned, "updateState", "jobId",
                 "protocolVersion", "commandId", "commandDigest", "hub",
                 "completedEpoch", "ackNonce", "keyId", "ackSignature",
             }
@@ -679,6 +692,8 @@ PULL_TIMEOUT = 15
 # the Net Bridge mode and then connect. Status and policy keep PULL_TIMEOUT.
 COMMAND_TIMEOUT = 180
 MIN_PULL_SECONDS = 2
+COMMAND_CHECK_SECONDS = 0.05  # how soon a click is noticed; one folder listing per member
+COMMAND_RETRY_SECONDS = 1.0
 RETRY_FAILED_POLICY_SECONDS = 30
 
 
@@ -768,21 +783,43 @@ FAST_STALL_SECONDS = 4.0
 FAST_RETRY_MIN, FAST_RETRY_MAX = 2.0, 60.0
 
 
+def feed_lines(source: int, stall: float, limit: int):
+    """Each line of the feed the moment it is there; ends when it drops, stalls or is oversized.
+
+    Two lines often arrive together. Waiting on the pipe while a complete line is already in
+    hand would keep that line, and every later one, until the next one arrives.
+    """
+    held = bytearray()
+    while True:
+        end = held.find(b"\n")
+        if end >= 0:
+            line = bytes(held[:end + 1])
+            del held[:end + 1]
+            if len(line) > limit:
+                return
+            yield line.decode("utf-8", "replace")
+            continue
+        if len(held) > limit or not select.select([source], [], [], stall)[0]:
+            return
+        chunk = os.read(source, 65536)
+        if not chunk:
+            return
+        held += chunk
+
+
 def fast_stream_once(definition, stop: threading.Event) -> None:
     """One live talker connection to a member, until it drops, stalls or is switched off."""
     hub = definition.id
     destination = asrplus_fast.FAST_ROOT / f"{hub}.json"
     process = subprocess.Popen(member_ssh_argv(definition), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                               stderr=subprocess.DEVNULL, bufsize=0)
     previous_ms = 0
     try:
-        process.stdin.write("talkers-stream\n")
-        process.stdin.flush()  # stdin stays open: closing it ends the stream
-        while not stop.is_set() and asrplus_fast.is_on():
-            ready = select.select([process.stdout], [], [], FAST_STALL_SECONDS)[0]
-            line = process.stdout.readline(asrplus_fast.MAX_STATUS_BYTES + 1) if ready else ""
-            if not line or len(line) > asrplus_fast.MAX_STATUS_BYTES or not line.endswith("\n"):
-                return  # dropped, stalled or oversized; the caller reconnects
+        process.stdin.write(b"talkers-stream\n")  # stdin stays open: closing it ends the stream
+        # When the lines end (dropped, stalled or oversized) the caller reconnects.
+        for line in feed_lines(process.stdout.fileno(), FAST_STALL_SECONDS, asrplus_fast.MAX_STATUS_BYTES):
+            if stop.is_set() or not asrplus_fast.is_on():
+                return
             now_ms = time.time_ns() // 1_000_000
             try:
                 parsed = json.loads(line)
@@ -800,6 +837,8 @@ def fast_stream_once(definition, stop: threading.Event) -> None:
     finally:
         process.kill()
         process.wait()
+        process.stdin.close()
+        process.stdout.close()
 
 
 def fast_loop(definition, stop: threading.Event) -> None:
@@ -824,8 +863,67 @@ def fast_loop(definition, stop: threading.Event) -> None:
         stop.wait(delay)
 
 
-def pull_member(definition) -> float:
-    """One pass for one member; returns how long to wait before the next."""
+def deliver_command(definition) -> bool:
+    """Send the next waiting command to a member. False when nothing could be sent now."""
+    hub = definition.id
+    command = poll(hub).get("command")
+    if not isinstance(command, dict):
+        return False
+    response = member_request(definition, "command", command)
+    if response.get("ok") is True and isinstance(response.get("ack"), dict):
+        acknowledge(hub, str(command["id"]), response["ack"])
+        return True
+    if response.get("busy") is True:
+        # Still running from an earlier delivery: stay in flight; the
+        # member answers a later redelivery with the real result.
+        security_audit(hub, "command-still-running", True, command_id=str(command.get("id", "")))
+    else:
+        security_audit(hub, "command-not-run", False, str(response.get("message", ""))[:120],
+                       str(command.get("id", "")))
+    return False
+
+
+def command_waiting(hub: str) -> bool:
+    """A cheap look (no lock, no signature check): is anything queued or unanswered?"""
+    try:
+        with os.scandir(QUEUE_ROOT / hub) as entries:
+            return any(entry.name.endswith((".json", ".inflight")) and not entry.name.startswith(".")
+                       for entry in entries)
+    except OSError:
+        return False
+
+
+def command_loop(hub_id: str, stop: threading.Event, wake: threading.Event) -> None:
+    """Send this member's commands the moment they are queued, beside its status requests.
+
+    A click never waits for the next status request or for a slow one to finish. `wake`
+    asks the status loop for a fresh status as soon as a command has run.
+    """
+    while not stop.is_set():
+        pause = COMMAND_CHECK_SECONDS
+        if command_waiting(hub_id):
+            try:
+                definition = member(hub_id)
+            except ValueError:
+                return  # removed from the network
+            try:
+                sent = (not (ENROLL_ROOT / hub_id).exists()  # its key is delivered first
+                        and deliver_command(definition))
+            except Exception as error:
+                security_audit(hub_id, "command-delivery-failed", False, str(error)[:120])
+                sent = False
+            if sent:
+                wake.set()
+                continue  # the next one goes out right behind it
+            pause = COMMAND_RETRY_SECONDS if command_waiting(hub_id) else pause
+        stop.wait(pause)
+
+
+def pull_member(definition, commands: bool = True) -> float:
+    """One pass for one member; returns how long to wait before the next.
+
+    The pull loop passes commands=False: its command loop sends them without waiting.
+    """
     hub = definition.id
     integrity = load_central_hub(INTEGRITY_CONFIG, hub)
     if not deliver_enrollment(definition, integrity):
@@ -843,29 +941,20 @@ def pull_member(definition) -> float:
         security_audit(hub, "favorites-sync-failed", False, str(error)[:120])
     else:
         deliver_policy(definition, integrity, time.time())
-    delivered = poll(hub)
-    command = delivered.get("command")
-    if isinstance(command, dict):
-        response = member_request(definition, "command", command)
-        if response.get("ok") is True and isinstance(response.get("ack"), dict):
-            acknowledge(hub, str(command["id"]), response["ack"])
-        elif response.get("busy") is True:
-            # Still running from an earlier delivery: stay in flight; the
-            # member answers a later redelivery with the real result.
-            security_audit(hub, "command-still-running", True, command_id=str(command.get("id", "")))
-        else:
-            security_audit(hub, "command-not-run", False, str(response.get("message", ""))[:120],
-                           str(command.get("id", "")))
+    if commands:
+        deliver_command(definition)
     interval = asrplus_policy_store.read(hub).get("settings") or {}
     return float(max(MIN_PULL_SECONDS, asrplus_policy.effective(interval)["statusMinIntervalSeconds"]))
 
 
 def pull_loop(stop: threading.Event | None = None) -> int:
-    """Pull every member forever; one thread per member so one down node never delays another."""
+    """Pull every member forever; its own threads per member, so one down node never delays another."""
     global NETWORK, HUB_NODES, SITE
     stop = stop or threading.Event()
     running: dict[str, threading.Thread] = {}
     live: dict[str, threading.Thread] = {}
+    sending: dict[str, threading.Thread] = {}
+    wakes: dict[str, threading.Event] = {}
 
     def fast_worker(hub_id: str) -> None:
         try:
@@ -875,10 +964,15 @@ def pull_loop(stop: threading.Event | None = None) -> int:
 
     def worker(hub_id: str) -> None:
         delay = 0.0
-        while not stop.wait(delay):
+        wake = wakes[hub_id]
+        while not stop.is_set():
+            wake.wait(delay)  # a command that just ran ends the wait early
+            wake.clear()
+            if stop.is_set():
+                return
             try:
                 definition = member(hub_id)
-                delay = pull_member(definition)
+                delay = pull_member(definition, commands=False)
             except ValueError:
                 return  # removed from the network
             except Exception as error:
@@ -900,6 +994,11 @@ def pull_loop(stop: threading.Event | None = None) -> int:
             HUB_NODES = {hub.id: hub.node for hub in NETWORK.members()}
             SITE = load_site_hooks()
             for hub in NETWORK.members():
+                wakes.setdefault(hub.id, threading.Event())
+                if hub.address and not (sending.get(hub.id) and sending[hub.id].is_alive()):
+                    sending[hub.id] = threading.Thread(target=command_loop, daemon=True,
+                                                       args=(hub.id, stop, wakes[hub.id]))
+                    sending[hub.id].start()
                 if hub.address and not (running.get(hub.id) and running[hub.id].is_alive()):
                     running[hub.id] = threading.Thread(target=worker, args=(hub.id,), daemon=True)
                     running[hub.id].start()

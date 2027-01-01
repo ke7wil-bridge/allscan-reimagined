@@ -19,6 +19,7 @@ import stat
 import sys
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -30,6 +31,9 @@ STANDARD_RUN_DIR = Path("/run/allscan-reimagined-standard-bridge-status")
 STANDARD_STATUS_PATH = STANDARD_RUN_DIR / "bridge-live.json"
 HOST_DMR_ACTIVITY_PATH = Path("/run/allscan-reimagined-bridge-control/standard-dmr-activity.json")
 HOST_DMR_ACTIVITY_LIMIT = 256
+HOST_PROVISIONING_PROFILE = Path("/etc/allscan-reimagined/container-provisioning.json")
+HOST_ZELLO_DASHBOARD_PATH = Path("/run/allscan-reimagined-bridge-control/zello-dashboard.json")
+HOST_ZELLO_PUBLISH_INTERVAL = 0.25
 BEACON_STATUS_PATH = Path("/run/beacon-link/status.json")
 BEACON_EVENTS_PATH = Path("/var/log/beacon-link/events.jsonl")
 BEACON_EVENT_TAIL_BYTES = 512 * 1024
@@ -136,6 +140,11 @@ MAX_JSON_BYTES = 2 * 1024 * 1024
 INITIAL_TAIL_BYTES = 262_144
 WATCH_INTERVAL = 0.75
 SERVICE_CHECK_INTERVAL = 5.0
+# A status read that fails says nothing about the bridge. Keep the last known
+# result this long before the card reports that its status can't be read.
+SERVICE_UNCHECKED_GRACE = 60.0
+SERVICE_UNCHECKED = " service status could not be checked."
+SERVICE_READ_FAILED = " is not active or could not be checked."
 UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:-]+\.service$")
 
 
@@ -1435,6 +1444,11 @@ def container_service_batch(units: list[str]) -> dict[str, dict[str, str]] | Non
     return parse_service_batch(result.stdout, units)
 
 
+def services_unchecked(issues: list[str]) -> bool:
+    """True when every issue is a failed read, so no fault has been proven."""
+    return bool(issues) and all(issue.endswith((SERVICE_UNCHECKED, SERVICE_READ_FAILED)) for issue in issues)
+
+
 def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[str], list[str]]:
     mapping = config.get("bridgeHealthServices") if isinstance(config.get("bridgeHealthServices"), dict) else {}
     configured = mapping.get(bridge_id)
@@ -1452,6 +1466,13 @@ def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[
                       "analogBridgeService", "emulatorService", "adminService",
                       "mqttService", "ambeService")
             units = [str(bridge[key]).strip() for key in fields if bridge.get(key)]
+            # Older saves blanked the MMDVM and Analog Bridge names of a direct DMR bridge. Its four
+            # units are named from one pattern, so find them from the vocoder name and watch them anyway.
+            vocoder = re.fullmatch(r"asr-dmr-vocoder-([A-Za-z0-9_-]+)\.service", str(bridge.get("vocoderService") or ""))
+            if vocoder:
+                for key, label in (("mmdvmService", "mmdvm"), ("analogBridgeService", "analog")):
+                    if not bridge.get(key):
+                        units.append(f"asr-dmr-{label}-{vocoder.group(1)}.service")
     units = list(dict.fromkeys(unit for unit in units if UNIT_RE.fullmatch(unit)))[:8]
     issues = []
     active_epochs: dict[str, int] = {}
@@ -1460,7 +1481,7 @@ def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[
         try:
             batch = container_service_batch(units)
         except (KeyError, OSError, ValueError, subprocess.TimeoutExpired):
-            return units, [unit + " service status could not be checked." for unit in units]
+            return units, [unit + SERVICE_UNCHECKED for unit in units]
     for unit in units:
         if batch is not None:
             details = batch[unit]
@@ -1473,12 +1494,15 @@ def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[
                     **(drop_privileges or {}),
                 )
             except (KeyError, OSError, subprocess.TimeoutExpired):
-                issues.append(unit + " service status could not be checked.")
+                issues.append(unit + SERVICE_UNCHECKED)
                 continue
             details = parse_service_properties(result.stdout)
             returncode = result.returncode
-        if returncode != 0 or details.get("ActiveState") != "active":
-            issues.append(unit + " is not active or could not be checked.")
+        if returncode != 0 or not details.get("ActiveState"):
+            issues.append(unit + SERVICE_READ_FAILED)
+            continue
+        if details["ActiveState"] != "active":
+            issues.append(unit + " is not active.")
             continue
         try:
             restarts = int(details.get("NRestarts", "0") or 0)
@@ -1905,7 +1929,10 @@ def public_entry(bridge: dict[str, Any], state: dict[str, Any], units: list[str]
     if state.get("invalid_autopatch") is True:
         service_issues.append("Bridge autopatch state is invalid; transport TX is suppressed.")
     warning = service_issues[0] if service_issues else ""
-    health_severity = "offline" if service_issues else None
+    # Only a proven fault is OFFLINE with a Repair button. Services that merely
+    # could not be read get a warning: repairing a healthy bridge would drop it.
+    unchecked_only = services_unchecked(service_issues)
+    health_severity = ("warning" if unchecked_only else "offline") if service_issues else None
     health_issues: list[str] = service_issues
     return {
         "active": role != "idle",
@@ -1924,7 +1951,7 @@ def public_entry(bridge: dict[str, Any], state: dict[str, Any], units: list[str]
         "warning": warning,
         "health_severity": health_severity,
         "health_issues": health_issues,
-        "repair_available": bool(units),
+        "repair_available": bool(units) and not unchecked_only,
         "online": online,
         "linked": linked,
         "node_linked": state.get("link_seen") if isinstance(state.get("link_seen"), bool) else None,
@@ -2779,13 +2806,63 @@ def host_dstar_evidence(config: dict[str, Any], now: int,
     return result
 
 
-def collect_service_health(config: dict[str, Any]) -> dict[str, Any]:
+def collect_service_health(config: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
     snapshot = {}
     for bridge in all_configured_standard_bridges(config):
         bridge_id = str(bridge["id"])
         units, issues = bridge_service_health(config, bridge_id)
-        snapshot[bridge_id] = {"epoch": int(time.time()), "units": units, "issues": issues}
+        entry = {"epoch": int(time.time()), "units": units, "issues": issues}
+        if services_unchecked(issues):
+            last = (previous or {}).get(bridge_id, {})
+            since = last.get("unchecked_since", time.monotonic())
+            entry["unchecked_since"] = since
+            if time.monotonic() - since < SERVICE_UNCHECKED_GRACE:
+                entry["issues"] = list(last.get("issues", []))
+        snapshot[bridge_id] = entry
     return snapshot
+
+
+def host_zello_dashboard_source(profile_path: Path = HOST_PROVISIONING_PROFILE) -> Path:
+    profile = _safe_json(profile_path, required_uid=0) or {}
+    root = profile.get("runtimeHostRoot")
+    if not isinstance(root, str) or not root.startswith("/") or ".." in Path(root).parts:
+        root = "/opt/allscan-reimagined-bridges"
+    return Path(root) / "zello/dashboard/external-dashboard.json"
+
+
+def publish_host_zello_dashboard(source: Path, output: Path = HOST_ZELLO_DASHBOARD_PATH) -> bool:
+    """Hand the isolated Zello snapshot to the Docker web container as a file.
+
+    The page reads it several times a second. Going through the host broker for
+    each read starts a chain of processes and uses up the broker's few slots, so
+    unrelated bridge status reads were refused.
+    """
+    payload = None
+    try:
+        directory = source.parent.lstat()
+        if stat.S_ISDIR(directory.st_mode) and not directory.st_mode & 0o022:
+            payload = _safe_json(source, required_uid=directory.st_uid)
+    except OSError:
+        pass
+    if payload is None or payload.get("schema") != 1:
+        # Zello was removed, or its file can't be trusted: publish nothing.
+        output.unlink(missing_ok=True)
+        return False
+    atomic_json(output, payload)
+    return True
+
+
+def watch_host_zello_dashboard() -> None:
+    failed = False
+    while True:
+        try:
+            publish_host_zello_dashboard(host_zello_dashboard_source())
+            failed = False
+        except OSError as exc:
+            if not failed:
+                print(f"Zello dashboard publish failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+            failed = True
+        time.sleep(HOST_ZELLO_PUBLISH_INTERVAL)
 
 
 def watch_standard_status(
@@ -2851,7 +2928,7 @@ def watch_standard_status(
                 next_health = 0.0
             if health_future is None and time.monotonic() >= next_health:
                 health_config = config
-                health_future = health_pool.submit(collect_service_health, config)
+                health_future = health_pool.submit(collect_service_health, config, health_snapshot)
         host_stems: set[str] = set()
         host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if docker_host_activity else []
         external_lines: list[str] = []
@@ -2954,6 +3031,8 @@ if __name__ == "__main__":
     parser.add_argument("--publish-host-dmr-activity", type=Path, metavar="CONFIG")
     args = parser.parse_args()
     if args.publish_host_dmr_activity is not None:
+        if not args.once:
+            threading.Thread(target=watch_host_zello_dashboard, daemon=True).start()
         publish_host_dmr_activity(args.publish_host_dmr_activity, once=args.once)
         raise SystemExit(0)
     if not args.watch and not args.once:

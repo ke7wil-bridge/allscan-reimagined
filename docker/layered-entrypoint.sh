@@ -29,6 +29,11 @@ printf '%s\n' "$ASR_UPDATE_MODE" > "$mode_tmp"
 chmod 644 "$mode_tmp"
 mv -fT "$mode_tmp" "$UPDATE_MODE_DIR/update-mode"
 
+# Tailscale Serve (or another HTTPS proxy) reaches this container through the
+# Docker gateway; trust exactly that address and the configured host names so
+# Settings forms pass their same-origin check. Never fatal.
+python3 /opt/asr-source/scripts/asr-docker-trust-proxy.py || true
+
 ASR_AMI_HOST_CFG="$ASR_AMI_HOST"
 if ! printf '%s' "$ASR_AMI_HOST_CFG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
   RESOLVED_AMI_HOST="$(getent hosts "$ASR_AMI_HOST_CFG" 2>/dev/null | awk 'NR==1 {print $1}')"

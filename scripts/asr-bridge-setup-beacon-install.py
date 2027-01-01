@@ -819,7 +819,7 @@ def verify_live_update(plan: dict[str, Any]) -> bool:
 def removal_preflight(root: Path, plan: dict[str, Any]) -> dict[str, bytes]:
     """Refuse stale upstream Asterisk backups rather than restoring unrelated routing."""
     rpt = planner.path(root, planner.RPT, required=True).read_text()
-    block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
+    block = planner.present_block(rpt, plan["bridgeNode"], plan["iaxPort"], plan["ports"])
     if rpt.count(block) != 1:
         raise InstallError("Beacon routing block is not exact.")
     expected = rpt.replace(block, "", 1).rstrip()
@@ -1002,7 +1002,7 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
         outputs[STATE] = None
         if operation == "uninstall":
             rpt = planner.path(root, planner.RPT, required=True).read_text()
-            block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
+            block = planner.present_block(rpt, plan["bridgeNode"], plan["iaxPort"], plan["ports"])
             if rpt.count(block) != 1:
                 raise InstallError("Beacon transport block changed; removal refused.")
             outputs[planner.RPT] = rpt.replace(block, "", 1).encode()
