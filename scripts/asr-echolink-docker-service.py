@@ -37,9 +37,8 @@ test "$(cat /proc/1/comm)" = asterisk
 test -f "$p"; test ! -L "$p"
 test "$(stat -c '%u:%a' "$p")" = 0:640
 inode=$(stat -Lc '%d:%i' "$p")
-for f in /proc/1/fd/*; do
-    if [ "$(readlink "$f" 2>/dev/null || true)" = "$p" ] &&
-       [ "$(stat -Lc '%d:%i' "$f" 2>/dev/null || true)" = "$inode" ]; then
+for f in $(find /proc/1/fd -maxdepth 1 -lname "$p" 2>/dev/null); do
+    if [ "$(stat -Lc '%d:%i' "$f" 2>/dev/null || true)" = "$inode" ]; then
         printf 'EXACT_OPEN_LOG\n'
         exit 0
     fi
@@ -121,6 +120,10 @@ def logger_matches():
     return [row for row in rows
             if row and row[0] in (MANAGED_LOGGER_PATH,MANAGED_LOGGER_PATH[:35])]
 
+def expected_shape(rows):
+    return (len(rows)==1 and len(rows[0])>=6 and rows[0][1]==b'File'
+            and b'Enabled' in rows[0] and b'DEBUG' in rows[0])
+
 def log_file(action):
     raw=transport._exec(transport.ASL,['/usr/bin/python3','-I','-B','-c',LOG_FILE_HELPER,action],128)
     return int(raw.strip())
@@ -135,17 +138,21 @@ def add_logger():
     if logger_matches(): raise RuntimeError('dedicated logger already exists')
     log_file('prepare')
     ast_cli('logger add channel '+LOG_NAME+' debug')
-    if not logging_ready(managed=True): raise RuntimeError('dedicated logger could not be verified')
+    if not logging_ready(managed=True): raise LoggerStatusUnavailable('dedicated logger could not be verified')
 
 def prepare_managed_logging():
     if not managed_logging_enabled(): raise PermissionError('managed logging not authorized')
     if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
         raise RuntimeError('global debug is not zero; refusing to change logging')
     if not logging_ready(managed=True):
-        if logger_matches(): raise RuntimeError('unexpected logger configuration')
+        rows=logger_matches()
+        if rows:
+            # The right channel with no proof is a slow or failed probe, not a change.
+            if expected_shape(rows): raise LoggerStatusUnavailable('dedicated logger proof unavailable')
+            raise RuntimeError('unexpected logger configuration')
         add_logger()
     set_module_debug(1)
-    if not logging_ready(managed=True): raise RuntimeError('dedicated logger not ready')
+    if not logging_ready(managed=True): raise LoggerStatusUnavailable('dedicated logger not ready')
 
 def reload_explains_loss(last_recovery):
     """True when Asterisk reports a reload after the last repair.
@@ -177,7 +184,7 @@ def recover_missing_logger(last_recovery):
     transport.invalidate_feed()
     add_logger()
     set_module_debug(1)
-    if not logging_ready(managed=True): raise RuntimeError('logger recovery verification failed')
+    if not logging_ready(managed=True): raise LoggerStatusUnavailable('logger recovery verification failed')
     logging.warning('EchoLink dedicated logger restored; sessions spanning evidence gap are unverified')
     return time.monotonic(),int(time.time())
 
@@ -197,7 +204,7 @@ def reverify_logger_gap(last_recovery, stop, enabled):
             rows=logger_matches()
             if rows:
                 absent=0
-                if len(rows)!=1 or len(rows[0])<6 or rows[0][1]!=b'File' or b'Enabled' not in rows[0] or b'DEBUG' not in rows[0]:
+                if not expected_shape(rows):
                     raise RuntimeError('dedicated logger changed; refusing repair')
                 if logging_ready(managed=True):
                     debug=re.search(rb'Debug level:\s+(\d+)\b',ast_cli('core show settings'))
@@ -216,7 +223,7 @@ def reverify_logger_gap(last_recovery, stop, enabled):
             if stop() or not enabled(): return None
             return recover_missing_logger(last_recovery)
         if attempt<2: time.sleep(1)
-    raise RuntimeError('dedicated logger evidence unavailable; administrator review required')
+    raise LoggerStatusUnavailable('dedicated logger evidence unavailable')
 
 def maintain_managed_logging():
     if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
@@ -279,7 +286,7 @@ def await_managed_ready(stop, enabled=host_enabled, seconds=60):
         time.sleep(1)
     return False
 
-def run(stop, enabled=host_enabled, managed=False):
+def run(stop, enabled=host_enabled, managed=False, on_publish=None):
     previous={}
     count=0
     if stop() or not enabled(): return count
@@ -332,6 +339,7 @@ def run(stop, enabled=host_enabled, managed=False):
                     previous={}
                 next_check=time.monotonic()+LOG_CHECK_SECONDS
         previous=transport.publish_once(previous,managed=True,evidence_after=evidence_after) if managed else transport.publish_once(previous)
+        if on_publish: on_publish()
         count+=1
         time.sleep(1)
     if managed and not stop() and enabled() and not transport.authority_enabled():
@@ -342,6 +350,21 @@ RESTART_DETECT_SECONDS=15
 RESTART_GRACE_SECONDS=120
 RESTART_LIMIT=3
 RESTART_WINDOW_SECONDS=600
+OUTAGE_LIMIT_SECONDS=900
+OUTAGE_MAX_PAUSE=30
+
+def transient(error):
+    """A probe or publish that could not be completed, as on a busy host.
+
+    Nothing was found to be wrong, so it is safe to publish nothing and try
+    again. Permission and trust failures are never transient.
+    """
+    return (isinstance(error,(LoggerStatusUnavailable,OSError,transport.subprocess.SubprocessError))
+            and not isinstance(error,PermissionError))
+
+def pause(seconds, stop, enabled):
+    deadline=time.monotonic()+seconds
+    while not stop() and enabled() and time.monotonic()<deadline: time.sleep(1)
 
 def asterisk_generation():
     """(identity, running) of the fixed Asterisk container, or None if unreadable."""
@@ -369,30 +392,43 @@ def restart_observed(before, stop, enabled):
     return False
 
 def run_managed(stop, enabled=host_enabled):
-    """Run the managed producer, surviving only a proven Asterisk container restart.
+    """Run the managed producer through Asterisk restarts and unreadable probes.
 
     Publication is paused while waiting and the new run starts a new evidence
     boundary. Every other fault, a container that is not ready within the grace
-    period, or repeated restarts still fail closed in main().
+    period, repeated restarts, or an outage with no publication for
+    OUTAGE_LIMIT_SECONDS still fail closed in main().
     """
     restarts=[]
+    outage=None
+    published=[None]
+    delay=1
     while True:
-        if not await_managed_ready(stop,enabled,RESTART_GRACE_SECONDS if restarts else 60): return
-        generation=asterisk_generation()
+        generation=None
         try:
-            run(stop,enabled,managed=True)
-        except Exception:
+            if not await_managed_ready(stop,enabled,RESTART_GRACE_SECONDS if restarts or outage is not None else 60): return
+            generation=asterisk_generation()
+            run(stop,enabled,managed=True,on_publish=lambda:published.__setitem__(0,time.monotonic()))
+        except Exception as error:
             try: transport.invalidate_feed()
             except Exception: logging.warning('EchoLink cached feed could not be invalidated yet')
             restarts=[t for t in restarts if time.monotonic()-t<RESTART_WINDOW_SECONDS]
-            if (len(restarts)>=RESTART_LIMIT or not managed_logging_enabled()
-                or not restart_observed(generation and generation[0],stop,enabled)):
-                try: cleanup_managed_logging()
-                except Exception: logging.exception('CRITICAL: EchoLink managed logging could not be cleaned up')
-                raise
-            restarts.append(time.monotonic())
-            logging.warning('Asterisk container restarted; EchoLink identity paused until it is ready again')
-            continue
+            retry=managed_logging_enabled()
+            if retry and len(restarts)<RESTART_LIMIT and restart_observed(generation and generation[0],stop,enabled):
+                restarts.append(time.monotonic())
+                logging.warning('Asterisk container restarted; EchoLink identity paused until it is ready again')
+                continue
+            now=time.monotonic()
+            if outage is None or (published[0] is not None and published[0]>outage): outage,delay=now,1
+            if retry and transient(error) and now-outage<OUTAGE_LIMIT_SECONDS:
+                logging.warning('EchoLink evidence unavailable (%s); identity paused, retrying in %ss',type(error).__name__,delay)
+                pause(delay,stop,enabled)
+                delay=min(delay*2,OUTAGE_MAX_PAUSE)
+                if not stop() and enabled(): continue
+            try: cleanup_managed_logging()
+            except Exception: logging.exception('CRITICAL: EchoLink managed logging could not be cleaned up')
+            if stop() or not enabled(): return
+            raise
         try: transport.invalidate_feed()
         finally: cleanup_managed_logging()
         return
